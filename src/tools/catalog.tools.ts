@@ -618,11 +618,30 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
           throw new Error('Backend did not return an id for the created collection.');
         }
 
-        if (documents && documents.length > 0) {
-          await knowledge.uploadDocuments(collectionId, documents);
+        let attached: Awaited<ReturnType<typeof attachAndIndexRag>> | undefined;
+        try {
+          if (documents && documents.length > 0) {
+            await knowledge.uploadDocuments(collectionId, documents);
+          }
+          attached = rag ? await attachAndIndexRag(collectionId, rag, { knowledge, llm, client: context.client, resolveLlmConfig }) : undefined;
+        } catch (error) {
+          // Roll back: a collection whose upload or indexing failed is half set up, and a retry would add a second one.
+          // The original error is rethrown (with a note) so the backend's status and validation details survive.
+          let note = ` — the collection was not kept (#${collectionId} was moved to the recycle bin).`;
+          try {
+            await knowledge.deleteCollection(collectionId);
+          } catch (rollbackError) {
+            const rollbackReason = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+            note =
+              ` — and removing the half-created collection #${collectionId} failed too (${rollbackReason}); ` +
+              'delete it with delete_collection before retrying.';
+          }
+          if (error instanceof Error) {
+            error.message += note;
+            throw error;
+          }
+          throw new Error(String(error) + note);
         }
-
-        const attached = rag ? await attachAndIndexRag(collectionId, rag, { knowledge, llm, client: context.client, resolveLlmConfig }) : undefined;
 
         return {
           collectionId,

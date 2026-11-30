@@ -202,6 +202,9 @@ class MockBackend {
       };
     if (/^PUT \/api\/graph-rag\/\d+\/index-config\/$/.test(key))
       return { status: 200, body: { message: 'Index config updated' } };
+    if (/^POST \/api\/graph-rag\/\d+\/documents\/initialize\/$/.test(key)) return { status: 200, body: {} };
+    if (/^GET \/api\/graph-rag\/\d+\/documents\/list\/$/.test(key))
+      return { status: 200, body: { documents: [{ graph_rag_document_id: 21 }, { graph_rag_document_id: 22 }] } };
     if (/^POST \/api\/naive-rag\/\d+\/document-configs\/initialize\/$/.test(key))
       return { status: 200, body: { message: 'ok', configs_created: 0, configs_existing: 2, new_configs: [] } };
     // Mirrors NaiveRagDocumentConfigViewSet.list_configs: the configs come in an envelope, not a page.
