@@ -1,6 +1,7 @@
 import type { Config, ConfigurationError } from './config.js';
 import { type ApiClient, EpicStaffClient, unconfiguredClient } from './http/client.js';
 import { AuthService } from './http/auth.js';
+import { CompatibilityCheck } from './http/compatibility.js';
 import { OrgService } from './http/org.js';
 import { StateStore } from './state/store.js';
 
@@ -11,6 +12,8 @@ export interface AppContext {
   client: ApiClient;
   auth: AuthService;
   org: OrgService;
+  /** The backend's EpicStaff release check, run by auth.ensureAuthenticated. */
+  compatibility: CompatibilityCheck;
 }
 
 export function createContext(config: Config): AppContext {
@@ -20,7 +23,9 @@ export function createContext(config: Config): AppContext {
   const client = new EpicStaffClient(config, store);
   const auth = new AuthService(config, store, client);
   const org = new OrgService(store, client, auth);
-  return { config, store, client, auth, org };
+  const compatibility = new CompatibilityCheck(client, config.skipVersionCheck === true);
+  auth.onAuthenticated(() => compatibility.ensure());
+  return { config, store, client, auth, org, compatibility };
 }
 
 /**
@@ -47,6 +52,9 @@ export function createUnconfiguredContext(error: ConfigurationError): AppContext
       return fail();
     },
     get org(): OrgService {
+      return fail();
+    },
+    get compatibility(): CompatibilityCheck {
       return fail();
     },
   };

@@ -20,6 +20,8 @@ The plugin bundles the MCP server as built JS — no npm install needed at use t
    - `EPICSTAFF_API_TOKEN` — a pre-issued API key, **or**
    - `EPICSTAFF_USERNAME` / `EPICSTAFF_PASSWORD` — your EpicStaff login (a dedicated API key
      per organization is minted on first use)
+   - `ES_MCP_SKIP_VERSION_CHECK` — optional, off by default. Set it to `1` only to work against an
+     EpicStaff release the plugin does not target (see "Version check" below)
 3. EpicStaff binds every API key to one organization and acts in that organization whatever
    `X-Organization-Id` says. With login credentials, the server therefore keeps one key per
    organization: the first tool call in an organization logs in, mints a dedicated key for it
@@ -62,8 +64,13 @@ latest plugin `1.2.*`, whatever EpicStaff patch you run. `main` of this repo tra
 | 1.2.x | `1.2.y` (`release/v1.2.x` line, coming) |
 
 **How to pick:** check your EpicStaff version (release tag, or `developer`) and install the newest
-plugin version with the same MAJOR.MINOR. The plugin cannot check this for you — EpicStaff has no
-version endpoint yet, so a mismatch shows up only as failing or misbehaving API calls.
+plugin version with the same MAJOR.MINOR.
+
+**Version check:** from 1.6.1 the plugin asks the backend for its release (`GET /api/system-info/`)
+and refuses to work when the MAJOR.MINOR differs, naming the plugin line to install
+(`check_connection` shows what it found). Set `ES_MCP_SKIP_VERSION_CHECK=1` to work anyway at your own
+risk. A backend that does not report a release is let through: EpicStaff v1.6.0 and older (no such
+endpoint) and developer or local builds.
 
 Each plugin release records the exact EpicStaff commit it was verified against in
 `epicstaff-sync.json`:

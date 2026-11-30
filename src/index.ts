@@ -4,6 +4,7 @@ import { ConfigurationError, loadConfig } from './config.js';
 import { type AppContext, createContext, createUnconfiguredContext } from './context.js';
 import { logger } from './util/logger.js';
 import { registerAllTools } from './tools/registry.js';
+import { PLUGIN_VERSION } from './version.js';
 
 /**
  * Server-level instructions. MCP clients deliver this to the model at connection — before any tool
@@ -65,7 +66,7 @@ async function main(): Promise<void> {
   const server = new McpServer(
     {
       name: 'epicstaff',
-      version: '1.6.0',
+      version: PLUGIN_VERSION,
     },
     { instructions: EPICSTAFF_INSTRUCTIONS },
   );

@@ -23,6 +23,14 @@ describe('loadConfig env contract', () => {
     expect(config).toEqual({ apiUrl: 'http://es.test/api/', apiToken: 'issued-key-123' });
   });
 
+  it('reads ES_MCP_SKIP_VERSION_CHECK as on only for 1 or true', () => {
+    const base = { EPICSTAFF_BASE_URL: 'http://es.test', EPICSTAFF_API_TOKEN: 'k' };
+    expect(loadConfig({ ...base, ES_MCP_SKIP_VERSION_CHECK: '1' }).skipVersionCheck).toBe(true);
+    expect(loadConfig({ ...base, ES_MCP_SKIP_VERSION_CHECK: 'TRUE' }).skipVersionCheck).toBe(true);
+    expect(loadConfig({ ...base, ES_MCP_SKIP_VERSION_CHECK: '0' }).skipVersionCheck).toBeUndefined();
+    expect(loadConfig(base).skipVersionCheck).toBeUndefined();
+  });
+
   it('treats empty strings as unset (plugin ${VAR} interpolation of missing vars)', () => {
     const config = loadConfig({
       EPICSTAFF_BASE_URL: 'http://es.test',

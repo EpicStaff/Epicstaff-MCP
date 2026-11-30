@@ -394,6 +394,17 @@ describe('catalog tools (mock backend)', () => {
     });
   });
 
+  it('refuses to work against another EpicStaff release line, before any change', async () => {
+    // A fresh server process: beforeEach's context already ran (and cached) its check.
+    const server = new CaptureServer();
+    registerCatalogTools(server as unknown as McpServer, createContext(loadConfig(ENV)));
+    backend.overrides.set('GET /api/system-info/', { status: 200, body: { version: 'v1.7.0' } });
+    const result = parse(await server.handlers.get('create_collection')!({ name: 'TooNew' }));
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('ES_MCP_SKIP_VERSION_CHECK');
+    expect(backend.received.some((r) => r.method === 'POST' && r.path === '/api/source-collections/')).toBe(false);
+  });
+
   it('create_collection sends the graph RAG document ids when indexing a graph RAG', async () => {
     const result = parse(
       await handlers.get('create_collection')!({ name: 'Graph', rag: { strategy: 'graph', llm_config: 55 } }),
