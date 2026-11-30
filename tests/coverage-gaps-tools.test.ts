@@ -361,11 +361,15 @@ describe('coverage-gap tools (mock backend)', () => {
       },
     });
     route('GET /api/source-collections/5/', { status: 200, body: { collection_id: 5, rag_configurations: [{ rag_id: 8, rag_type: 'naive' }] } });
+    route('POST /api/naive-rag/8/document-configs/initialize/', { status: 200, body: {} });
+    route('GET /api/naive-rag/8/document-configs/', { status: 200, body: { configs: [{ naive_rag_document_id: 81 }] } });
     route('POST /api/process-rag-indexing/', { status: 202, body: { detail: 'accepted' } });
 
     const { isError, body } = await call('import_documents_from_storage', { collection_id: 5, storage: ['docs/', 71, 71] });
 
     expect(isError, JSON.stringify(body)).toBe(false);
+    // The imported document gets a config row (initialize) and its id is sent, as EpicStaff 1.6 requires.
+    expect(requests('POST', '/api/process-rag-indexing/')[0]?.body).toEqual({ rag_id: 8, rag_type: 'naive', document_config_ids: [81] });
     expect(requests('POST', '/api/documents/source-collection/5/from-storage/')[0]?.body).toEqual({ storage_file_ids: [70, 71] });
     expect(body.data.skipped).toEqual([{ storage_file_id: 72, path: 'docs/b.exe', reason: 'unsupported_type' }]);
     expect(body.data.reindexed).toEqual([{ rag_id: 8, rag_type: 'naive' }]);

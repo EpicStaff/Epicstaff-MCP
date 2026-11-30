@@ -144,6 +144,9 @@ class MockBackend {
       };
     if (/^PUT \/api\/naive-rag\/\d+\/document-configs\/bulk-update\/$/.test(key))
       return { status: 200, body: { message: 'Successfully updated 1 config(s)', updated_count: 1, failed_count: 0 } };
+    if (/^POST \/api\/graph-rag\/\d+\/documents\/initialize\/$/.test(key)) return { status: 200, body: {} };
+    if (/^GET \/api\/graph-rag\/\d+\/documents\/list\/$/.test(key))
+      return { status: 200, body: { graph_rag_id: 901, total_documents: 1, documents: [{ graph_rag_document_id: 960, document_id: 1 }] } };
     if (key === 'POST /api/process-rag-indexing/') return { status: 200, body: { detail: 'started' } };
     if (/^DELETE \/api\/source-collections\/\d+\/$/.test(key)) return { status: 204, body: undefined };
 
@@ -383,7 +386,49 @@ describe('catalog tools (mock backend)', () => {
     expect(result.data.indexingStarted).toBe(true);
     expect(result.data.next).toContain('wait_for_collections');
     expect(backend.received.some((r) => r.path.match(/naive-rag/))).toBe(true);
-    expect(backend.received.some((r) => r.path === '/api/process-rag-indexing/')).toBe(true);
+    // EpicStaff 1.6 requires the document config ids it should index.
+    expect(backend.received.find((r) => r.path === '/api/process-rag-indexing/')?.body).toEqual({
+      rag_id: 900,
+      rag_type: 'naive',
+      document_config_ids: [950],
+    });
+  });
+
+  it('refuses to work against another EpicStaff release line, before any change', async () => {
+    // A fresh server process: beforeEach's context already ran (and cached) its check.
+    const server = new CaptureServer();
+    registerCatalogTools(server as unknown as McpServer, createContext(loadConfig(ENV)));
+    backend.overrides.set('GET /api/system-info/', { status: 200, body: { version: 'v1.7.0' } });
+    const result = parse(await server.handlers.get('create_collection')!({ name: 'TooNew' }));
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('ES_MCP_SKIP_VERSION_CHECK');
+    expect(backend.received.some((r) => r.method === 'POST' && r.path === '/api/source-collections/')).toBe(false);
+  });
+
+  it('create_collection sends the graph RAG document ids when indexing a graph RAG', async () => {
+    const result = parse(
+      await handlers.get('create_collection')!({ name: 'Graph', rag: { strategy: 'graph', llm_config: 55 } }),
+    );
+    expect(result.ok).toBe(true);
+    expect(backend.received.find((r) => r.path === '/api/process-rag-indexing/')?.body).toEqual({
+      rag_id: 901,
+      rag_type: 'graph',
+      document_config_ids: [960],
+    });
+  });
+
+  it('create_collection removes the collection it created when indexing fails', async () => {
+    backend.overrides.set('POST /api/process-rag-indexing/', { status: 400, body: { error: 'indexing rejected' } });
+    const result = parse(
+      await handlers.get('create_collection')!({ name: 'Broken', rag: { strategy: 'naive' } }),
+    );
+    expect(result.ok).toBe(false);
+    expect(result.error).toContain('HTTP 400'); // the backend's error survives, with the rollback note added
+    expect(result.error).toContain('recycle bin');
+    const created = backend.collections.find((c) => c.collection_name === 'Broken')!;
+    expect(
+      backend.received.some((r) => r.method === 'DELETE' && r.path === `/api/source-collections/${created.collection_id}/`),
+    ).toBe(true);
   });
 
   it('create_collection rejects a missing document path before creating the collection', async () => {

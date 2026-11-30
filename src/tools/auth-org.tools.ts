@@ -68,6 +68,7 @@ export function registerAuthOrgTools(server: McpServer, context: AppContext): vo
     async () =>
       runTool(async () => {
         await context.auth.ensureAuthenticated();
+        const compatibility = await context.compatibility.ensure();
         const orgStatus = await context.org.resolve();
         const state = context.store.get();
         const held = activeApiKey(state);
@@ -78,6 +79,9 @@ export function registerAuthOrgTools(server: McpServer, context: AppContext): vo
           user: context.config.email ?? 'api-token',
           authMode,
           apiKeyPrefix: held?.prefix ?? null,
+          epicstaffVersion: compatibility.epicstaffVersion,
+          compatibility: compatibility.status,
+          ...(compatibility.note !== undefined && { compatibilityNote: compatibility.note }),
           organizations: orgStatus.organizations,
           activeOrgId: orgStatus.activeOrgId,
           ...(orgStatus.selectionRequired && {

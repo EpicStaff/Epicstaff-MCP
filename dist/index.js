@@ -28505,7 +28505,8 @@ function loadConfig(env = process.env) {
     apiUrl,
     ...email2 !== void 0 ? { email: email2 } : {},
     ...password !== void 0 ? { password } : {},
-    ...apiToken !== void 0 ? { apiToken } : {}
+    ...apiToken !== void 0 ? { apiToken } : {},
+    .../^(1|true)$/i.test(readEnv(env, "ES_MCP_SKIP_VERSION_CHECK")?.trim() ?? "") ? { skipVersionCheck: true } : {}
   };
 }
 
@@ -28966,12 +28967,23 @@ var AuthService = class {
   onOrgContextNeeded(handler) {
     this.resolveOrgContext = handler;
   }
+  /** Installed by context.ts — the backend version check, run before any tool works with the credential. */
+  checkBackend = null;
+  onAuthenticated(handler) {
+    this.checkBackend = handler;
+  }
   /** {@link UserSession}: login credentials are configured, so a JWT session can be opened. */
   hasUserSession() {
     return this.config.email !== void 0 && this.config.password !== void 0;
   }
-  /** Ensure a working credential exists; validate/refresh the stored one or establish fresh. */
+  /** Ensure a working credential exists (validate/refresh the stored one or establish fresh) and the backend is supported. */
   async ensureAuthenticated() {
+    const credential = await this.authenticate();
+    await this.checkBackend?.();
+    return credential;
+  }
+  // Separate from ensureAuthenticated so a 401 on the version check's own request re-mints without waiting on the check.
+  async authenticate() {
     if (this.bootstrapPromise) {
       return this.bootstrapPromise;
     }
@@ -29026,7 +29038,7 @@ var AuthService = class {
     } else if (state.bearerAccessToken === sent) {
       this.store.update({ bearerAccessToken: null });
     }
-    return this.ensureAuthenticated();
+    return this.authenticate();
   }
   async bootstrap() {
     if (this.config.apiToken !== void 0) {
@@ -29249,6 +29261,53 @@ var AuthService = class {
   }
 };
 
+// src/version.ts
+var PLUGIN_VERSION = "1.6.1";
+
+// src/http/compatibility.ts
+var RELEASE_LINE = /^v?(\d+)\.(\d+)(?:\.|$)/;
+var CompatibilityCheck = class {
+  constructor(client, skip, pluginVersion = PLUGIN_VERSION) {
+    this.client = client;
+    this.skip = skip;
+    this.pluginVersion = pluginVersion;
+  }
+  client;
+  skip;
+  pluginVersion;
+  result = null;
+  /** Resolves with the result; rejects, on every call, when the release lines differ and the check is not skipped. */
+  ensure() {
+    this.result ??= this.run();
+    return this.result;
+  }
+  async run() {
+    let version2;
+    try {
+      version2 = (await this.client.get("system-info/")).version ?? null;
+    } catch (error2) {
+      if (!(error2 instanceof ApiError && error2.status === 404)) {
+        this.result = null;
+        logger.warn(`EpicStaff version check failed, continuing: ${error2 instanceof Error ? error2.message : String(error2)}`);
+      }
+      return { epicstaffVersion: null, status: "unknown", note: "The backend does not report its release (EpicStaff v1.6.0 or older)." };
+    }
+    const backend = version2?.match(RELEASE_LINE);
+    if (!backend) {
+      return { epicstaffVersion: version2, status: "unknown", note: "The backend is a developer or local build with no release version." };
+    }
+    const plugin = this.pluginVersion.match(RELEASE_LINE);
+    if (backend[1] === plugin[1] && backend[2] === plugin[2]) {
+      return { epicstaffVersion: version2, status: "compatible" };
+    }
+    const message = `EpicStaff ${version2} is not supported by epicstaff-mcp ${this.pluginVersion}, which targets EpicStaff v${plugin[1]}.${plugin[2]}.x \u2014 its API calls could fail or misbehave. Install the epicstaff-mcp ${backend[1]}.${backend[2]}.x plugin, or set ES_MCP_SKIP_VERSION_CHECK=1 to proceed anyway.`;
+    if (this.skip) {
+      return { epicstaffVersion: version2, status: "mismatch-ignored", note: message };
+    }
+    throw new Error(message);
+  }
+};
+
 // src/http/org.ts
 var OrgService = class {
   constructor(store, client, auth) {
@@ -29350,7 +29409,9 @@ function createContext(config2) {
   const client = new EpicStaffClient(config2, store);
   const auth = new AuthService(config2, store, client);
   const org = new OrgService(store, client, auth);
-  return { config: config2, store, client, auth, org };
+  const compatibility = new CompatibilityCheck(client, config2.skipVersionCheck === true);
+  auth.onAuthenticated(() => compatibility.ensure());
+  return { config: config2, store, client, auth, org, compatibility };
 }
 function createUnconfiguredContext(error2) {
   const fail = () => {
@@ -29370,6 +29431,9 @@ function createUnconfiguredContext(error2) {
       return fail();
     },
     get org() {
+      return fail();
+    },
+    get compatibility() {
       return fail();
     }
   };
@@ -29441,6 +29505,7 @@ function registerAuthOrgTools(server, context) {
     },
     async () => runTool(async () => {
       await context.auth.ensureAuthenticated();
+      const compatibility = await context.compatibility.ensure();
       const orgStatus = await context.org.resolve();
       const state = context.store.get();
       const held = activeApiKey(state);
@@ -29450,6 +29515,9 @@ function registerAuthOrgTools(server, context) {
         user: context.config.email ?? "api-token",
         authMode,
         apiKeyPrefix: held?.prefix ?? null,
+        epicstaffVersion: compatibility.epicstaffVersion,
+        compatibility: compatibility.status,
+        ...compatibility.note !== void 0 && { compatibilityNote: compatibility.note },
         organizations: orgStatus.organizations,
         activeOrgId: orgStatus.activeOrgId,
         ...orgStatus.selectionRequired && {
@@ -29789,9 +29857,28 @@ var KnowledgeApi = class {
     });
     return Array.isArray(response) ? { count: response.length, results: response } : response;
   }
-  /** Kick off async indexing; readiness is checked via get_collection_status. */
+  /**
+   * Kick off async indexing of every document of the RAG; readiness is checked via get_collection_status.
+   * EpicStaff 1.6 indexes only the `document_config_ids` it is sent (required), so — like the frontend —
+   * initialize config rows first (documents uploaded after the RAG was created have none), then send them all.
+   * Returns undefined, without calling the backend, when the collection has no documents to index.
+   */
   async startIndexing(ragId, ragType) {
-    return this.client.post("process-rag-indexing/", { body: { rag_id: ragId, rag_type: ragType } });
+    let documentConfigIds;
+    if (ragType === "naive") {
+      await this.initializeNaiveRagDocumentConfigs(ragId);
+      documentConfigIds = (await this.listNaiveRagDocumentConfigs(ragId)).map((c) => c.naive_rag_document_id);
+    } else {
+      await this.client.post(`graph-rag/${ragId}/documents/initialize/`);
+      const response = await this.client.get(
+        `graph-rag/${ragId}/documents/list/`
+      );
+      documentConfigIds = response.documents.map((d) => d.graph_rag_document_id);
+    }
+    if (documentConfigIds.length === 0) return void 0;
+    return this.client.post("process-rag-indexing/", {
+      body: { rag_id: ragId, rag_type: ragType, document_config_ids: documentConfigIds }
+    });
   }
   /**
    * Delete a source collection and everything derived from it — documents, attached
@@ -39079,10 +39166,26 @@ function registerCatalogTools(server, context) {
       if (collectionId === void 0) {
         throw new Error("Backend did not return an id for the created collection.");
       }
-      if (documents && documents.length > 0) {
-        await knowledge.uploadDocuments(collectionId, documents);
+      let attached;
+      try {
+        if (documents && documents.length > 0) {
+          await knowledge.uploadDocuments(collectionId, documents);
+        }
+        attached = rag ? await attachAndIndexRag(collectionId, rag, { knowledge, llm, client: context.client, resolveLlmConfig }) : void 0;
+      } catch (error2) {
+        let note = ` \u2014 the collection was not kept (#${collectionId} was moved to the recycle bin).`;
+        try {
+          await knowledge.deleteCollection(collectionId);
+        } catch (rollbackError) {
+          const rollbackReason = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
+          note = ` \u2014 and removing the half-created collection #${collectionId} failed too (${rollbackReason}); delete it with delete_collection before retrying.`;
+        }
+        if (error2 instanceof Error) {
+          error2.message += note;
+          throw error2;
+        }
+        throw new Error(String(error2) + note);
       }
-      const attached = rag ? await attachAndIndexRag(collectionId, rag, { knowledge, llm, client: context.client, resolveLlmConfig }) : void 0;
       return {
         collectionId,
         ragId: attached?.ragId,
@@ -44598,7 +44701,7 @@ async function main() {
   const server = new McpServer(
     {
       name: "epicstaff",
-      version: "1.6.0"
+      version: PLUGIN_VERSION
     },
     { instructions: EPICSTAFF_INSTRUCTIONS }
   );

@@ -152,13 +152,27 @@ export class AuthService implements UserSession {
     this.resolveOrgContext = handler;
   }
 
+  /** Installed by context.ts — the backend version check, run before any tool works with the credential. */
+  private checkBackend: (() => Promise<unknown>) | null = null;
+
+  onAuthenticated(handler: () => Promise<unknown>): void {
+    this.checkBackend = handler;
+  }
+
   /** {@link UserSession}: login credentials are configured, so a JWT session can be opened. */
   hasUserSession(): boolean {
     return this.config.email !== undefined && this.config.password !== undefined;
   }
 
-  /** Ensure a working credential exists; validate/refresh the stored one or establish fresh. */
+  /** Ensure a working credential exists (validate/refresh the stored one or establish fresh) and the backend is supported. */
   async ensureAuthenticated(): Promise<string> {
+    const credential = await this.authenticate();
+    await this.checkBackend?.();
+    return credential;
+  }
+
+  // Separate from ensureAuthenticated so a 401 on the version check's own request re-mints without waiting on the check.
+  private async authenticate(): Promise<string> {
     if (this.bootstrapPromise) {
       return this.bootstrapPromise;
     }
@@ -222,7 +236,7 @@ export class AuthService implements UserSession {
     } else if (state.bearerAccessToken === sent) {
       this.store.update({ bearerAccessToken: null });
     }
-    return this.ensureAuthenticated();
+    return this.authenticate();
   }
 
   private async bootstrap(): Promise<string> {

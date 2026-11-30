@@ -376,9 +376,28 @@ export class KnowledgeApi {
     return Array.isArray(response) ? { count: response.length, results: response } : response;
   }
 
-  /** Kick off async indexing; readiness is checked via get_collection_status. */
-  async startIndexing(ragId: number, ragType: RagType): Promise<{ detail: string }> {
-    return this.client.post('process-rag-indexing/', { body: { rag_id: ragId, rag_type: ragType } });
+  /**
+   * Kick off async indexing of every document of the RAG; readiness is checked via get_collection_status.
+   * EpicStaff 1.6 indexes only the `document_config_ids` it is sent (required), so — like the frontend —
+   * initialize config rows first (documents uploaded after the RAG was created have none), then send them all.
+   * Returns undefined, without calling the backend, when the collection has no documents to index.
+   */
+  async startIndexing(ragId: number, ragType: RagType): Promise<{ detail: string } | undefined> {
+    let documentConfigIds: number[];
+    if (ragType === 'naive') {
+      await this.initializeNaiveRagDocumentConfigs(ragId);
+      documentConfigIds = (await this.listNaiveRagDocumentConfigs(ragId)).map((c) => c.naive_rag_document_id);
+    } else {
+      await this.client.post(`graph-rag/${ragId}/documents/initialize/`);
+      const response = await this.client.get<{ documents: Array<{ graph_rag_document_id: number }> }>(
+        `graph-rag/${ragId}/documents/list/`,
+      );
+      documentConfigIds = response.documents.map((d) => d.graph_rag_document_id);
+    }
+    if (documentConfigIds.length === 0) return undefined;
+    return this.client.post('process-rag-indexing/', {
+      body: { rag_id: ragId, rag_type: ragType, document_config_ids: documentConfigIds },
+    });
   }
 
   /**

@@ -18,6 +18,12 @@ export interface Config {
   password?: string;
   /** Pre-issued API key (EPICSTAFF_API_TOKEN) — skips the login/mint flow. */
   apiToken?: string;
+  /**
+   * Off by default: absent (the variable unset, or anything but `1`/`true`) means the version check runs and
+   * refuses another EpicStaff release line. ES_MCP_SKIP_VERSION_CHECK=1|true turns it into a warning
+   * (see http/compatibility.ts).
+   */
+  skipVersionCheck?: true;
 }
 
 const urlSchema = z
@@ -137,5 +143,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(email !== undefined ? { email } : {}),
     ...(password !== undefined ? { password } : {}),
     ...(apiToken !== undefined ? { apiToken } : {}),
+    ...(/^(1|true)$/i.test(readEnv(env, 'ES_MCP_SKIP_VERSION_CHECK')?.trim() ?? '') ? { skipVersionCheck: true as const } : {}),
   };
 }
