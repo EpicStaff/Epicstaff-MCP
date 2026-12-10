@@ -126,7 +126,7 @@ const llmConfigFieldsShape = {
 } as const;
 
 /** The default-model slots that take an LLM config. */
-const DEFAULT_MODEL_LLM_SLOTS = ['agent_llm_config', 'agent_fcm_llm_config', 'project_manager_llm_config', 'memory_llm_config'] as const;
+const DEFAULT_MODEL_LLM_SLOTS = ['agent_llm_config', 'flow_assistant_llm_config', 'cdt_llm_config'] as const;
 
 export function registerConfigTools(server: McpServer, context: AppContext): void {
   const llm = new LlmApi(context.client);
@@ -314,7 +314,7 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
         await context.org.requireActiveOrg();
         const [configs, defaults] = await Promise.all([llm.listEmbeddingConfigs(), llm.getDefaultModels()]);
         const result: Record<string, unknown> = {
-          default: defaults.memory_embedding_config,
+          default: defaults.embedding_config,
           configs: configs.map((config) => ({
             id: config.id,
             custom_name: config.custom_name,
@@ -344,7 +344,7 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
       title: 'Create an embedding config',
       description:
         'Create an org embedding config (an embedding model + the provider key) for knowledge collections to index ' +
-        'with. Names are org-unique. Make it the org default with update_default_models(memory_embedding_config).',
+        'with. Names are org-unique. Make it the org default with update_default_models(embedding_config).',
       inputSchema: {
         name: z.string().min(1).describe('Org-unique config name.'),
         model: idOrName.describe('Embedding model: backend id or exact name (list_embedding_configs include_models).'),
@@ -483,7 +483,7 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
         return {
           default_models: {
             ...Object.fromEntries(DEFAULT_MODEL_LLM_SLOTS.map((slot) => [slot, named(defaults[slot], configName)])),
-            memory_embedding_config: named(defaults.memory_embedding_config, nameMap(embeddingConfigs)),
+            embedding_config: named(defaults.embedding_config, nameMap(embeddingConfigs)),
             voice_llm_config: named(defaults.voice_llm_config, nameMap(legacyVoiceConfigs)),
             transcription_llm_config: named(defaults.transcription_llm_config, nameMap(legacyTranscriptionConfigs)),
           },
@@ -506,17 +506,22 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
     {
       title: 'Set the org default models',
       description:
-        'Set the active organization\'s default models (needs LLM-config update permission). Each slot takes an LLM ' +
-        'config (memory_embedding_config: an embedding config) by id or name, or null to unset it; slots you omit ' +
+        'Set the active organization\'s default model per role (needs LLM-config update permission). Each slot takes an ' +
+        'LLM config (embedding_config: an embedding config) by id or name, or null to unset it; slots you omit ' +
         'keep their value. voice_llm_config / transcription_llm_config are legacy slots: they take a legacy realtime ' +
         '/ transcription config (list_voice_configs include_legacy) — a voice agent talks through its own voice ' +
         'config (set_agent_voice), not through these.',
       inputSchema: {
-        agent_llm_config: idOrName.nullable().optional().describe('Default LLM of agents.'),
-        agent_fcm_llm_config: idOrName.nullable().optional().describe('Default function-calling LLM of agents.'),
-        project_manager_llm_config: idOrName.nullable().optional(),
-        memory_llm_config: idOrName.nullable().optional(),
-        memory_embedding_config: idOrName
+        agent_llm_config: idOrName
+          .nullable()
+          .optional()
+          .describe('Default LLM of agents — agents with use_default_llm_config run on it.'),
+        flow_assistant_llm_config: idOrName.nullable().optional().describe('LLM the Flow Assistant explains flows with.'),
+        cdt_llm_config: idOrName
+          .nullable()
+          .optional()
+          .describe('LLM new classification decision-table nodes start with (and those set to use the default).'),
+        embedding_config: idOrName
           .nullable()
           .optional()
           .describe('Default embedder — knowledge collections index with it when they name none.'),
@@ -539,9 +544,9 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
           const ref = slots[slot];
           if (ref !== undefined) request[slot] = ref === null ? null : await resolveLlmConfig(ref);
         }
-        if (slots.memory_embedding_config !== undefined) {
-          request.memory_embedding_config =
-            slots.memory_embedding_config === null ? null : await resolveEmbeddingConfig(slots.memory_embedding_config);
+        if (slots.embedding_config !== undefined) {
+          request.embedding_config =
+            slots.embedding_config === null ? null : await resolveEmbeddingConfig(slots.embedding_config);
         }
         if (slots.voice_llm_config !== undefined) {
           request.voice_llm_config =
@@ -565,7 +570,8 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
       description:
         'One-step setup for a provider: from one API key, EpicStaff creates a ready LLM config and embedding config ' +
         'for that provider (for openai / gemini also a voice config of the same name — list_voice_configs); ' +
-        'apply_defaults makes them the org default models. supported providers: get_settings → ' +
+        'apply_defaults makes them the org default models where none is set (overwrite_defaults: everywhere). ' +
+        'supported providers: get_settings → ' +
         'quickstart. The key comes from api_key_env (env var of the MCP server) or api_key_secret — never inline.',
       inputSchema: {
         provider: z.string().min(1).describe('Provider name, e.g. "openai" (get_settings → quickstart.supported_providers).'),
@@ -574,17 +580,21 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
         apply_defaults: z
           .boolean()
           .default(false)
-          .describe('Also point the org default models at the new configs (overwrites the current defaults).'),
+          .describe('Also make the new configs the org default models — only the roles that have none.'),
+        overwrite_defaults: z
+          .boolean()
+          .default(false)
+          .describe('With apply_defaults: replace the defaults that are already set too.'),
       },
     },
-    async ({ provider, api_key_env, api_key_secret, apply_defaults }) =>
+    async ({ provider, api_key_env, api_key_secret, apply_defaults, overwrite_defaults }) =>
       runTool(async () => {
         await context.auth.ensureAuthenticated();
         await context.org.requireActiveOrg();
         const secretId = await resolveApiKey(api_key_env, api_key_secret);
         if (secretId == null) throw new Error('Pass api_key_env or api_key_secret — the quickstart needs a provider key.');
         const created = await quickstart.create({ provider, api_key_secret_id: secretId });
-        const defaults = apply_defaults ? await quickstart.apply() : undefined;
+        const defaults = apply_defaults ? await quickstart.apply(overwrite_defaults) : undefined;
         return {
           config_name: created.config_name,
           llm_config: created.configs.llm_config ? summarizeAuthored(created.configs.llm_config) : null,

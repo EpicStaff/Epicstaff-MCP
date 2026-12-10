@@ -30,9 +30,9 @@ export function readCredentialEnv(envName: string): string {
 
 /**
  * Store the value of environment variable `envName` as the org Secret `name`, or reuse that
- * secret. Secrets are immutable, so an existing one is reused only when its visible tail matches
- * the current value; a mismatch means the value was rotated and the user must delete the old
- * secret (it may still be referenced elsewhere). The value is never logged or returned.
+ * secret. An existing one is reused only when its visible tail matches the current value; a mismatch
+ * means the value was rotated — it is not overwritten here (other flows may use the secret): the user
+ * replaces it with update_secret. The value is never logged or returned.
  */
 export async function ensureSecretFromEnv(
   secrets: SecretsApi,
@@ -46,8 +46,10 @@ export async function ensureSecretFromEnv(
       // No part of either value goes into the message: it reaches the MCP client through every tool
       // that takes a credential env var.
       throw new Error(
-        `Org secret "${name}" already exists but holds a different value than ${envName}. EpicStaff secrets ` +
-          `are immutable — delete "${name}" (delete_secret) and try again, or restore the previous value of ${envName}.`,
+        `Org secret "${name}" already exists but holds a different value than ${envName}. If ${envName} was ` +
+          `rotated, replace the secret's value in place with update_secret(secret: "${name}", value_env: ` +
+          `"${envName}") — everything using it then gets the new value — and try again; otherwise restore the ` +
+          `previous value of ${envName}.`,
       );
     }
     return { backendId: existing.id, created: false };

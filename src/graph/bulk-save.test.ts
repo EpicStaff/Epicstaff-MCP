@@ -394,6 +394,8 @@ describe('buildBulkSavePayload', () => {
           },
         ],
         default_llm_config: 11,
+        use_default_llm_config: false,
+        fallback_llm_config: null,
         default_next_node_id: 5,
         condition_groups: [
           {
@@ -574,6 +576,7 @@ describe('buildBulkSavePayload', () => {
         subgraph: 55,
         input_map: {},
         output_variable_path: null,
+        separate_session: false,
         metadata: metadataOf(nodes.subgraph),
       },
       {
@@ -584,6 +587,7 @@ describe('buildBulkSavePayload', () => {
         subgraph: null,
         input_map: {},
         output_variable_path: null,
+        separate_session: false,
         metadata: metadataOf(nodes.orphanSubgraph),
       },
     ]);
@@ -655,6 +659,7 @@ describe('buildBulkSavePayload', () => {
         query: '{question}',
         search_method: 'local',
         search_configs: { graph: { search_method: 'local', local: { top_k_entities: 5 } } },
+        continue_on_search_error: false,
         metadata: metadataOf(nodes.knowledge),
       },
     ]);

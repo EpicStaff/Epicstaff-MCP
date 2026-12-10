@@ -1,4 +1,4 @@
-import { ApiError } from '../http/errors.js';
+import { ApiError, describeIssues } from '../http/errors.js';
 
 /**
  * Error hygiene for requests that carry a credential (a new user's password, the first superadmin's
@@ -29,7 +29,7 @@ export async function withRedactedErrors<T>(sensitive: readonly SensitiveInput[]
       value: sensitiveFields.has(issue.field) ? REDACTED_VALUE : issue.value,
       reason: scrub(issue.reason),
     }));
-    const summary = issues?.length ? issues.map((issue) => `${issue.field}: ${issue.reason}`).join('; ') : undefined;
+    const summary = issues?.length ? describeIssues(issues) : undefined;
     const message = summary ? `Validation failed — ${summary}` : scrub(`${error.message}${backendReason(error.bodyExcerpt)}`);
     // No bodyExcerpt: it is the raw response body, which is exactly what may echo the credential.
     throw new ApiError(error.status, error.url, message, issues);
@@ -37,16 +37,23 @@ export async function withRedactedErrors<T>(sensitive: readonly SensitiveInput[]
 }
 
 /**
- * The backend's own reason from its `{status_code, code, message}` envelope
- * (utils/exception_handler.py) or a FastAPI `{detail}` body, as " — <code>: <message>";
- * '' when the body is neither.
+ * The backend's own reason, as " — <code>: <message>": from EpicStaff 1.7's `{type, errors: [{code, detail}]}`
+ * envelope (utils/exception_handler.py; the first error), the older `{status_code, code, message}` one, or a
+ * FastAPI `{detail}` body; '' when the body is none of them.
  */
 export function backendReason(bodyExcerpt: string | undefined): string {
   if (!bodyExcerpt) return '';
   try {
-    const body = JSON.parse(bodyExcerpt) as { code?: unknown; message?: unknown; detail?: unknown };
+    const parsed = JSON.parse(bodyExcerpt) as { code?: unknown; message?: unknown; detail?: unknown; errors?: unknown };
+    const body = Array.isArray(parsed.errors) && typeof parsed.errors[0] === 'object' && parsed.errors[0] !== null
+      ? (parsed.errors[0] as { code?: unknown; detail?: unknown })
+      : parsed;
     const message =
-      typeof body.message === 'string' ? body.message : typeof body.detail === 'string' ? body.detail : undefined;
+      'message' in body && typeof body.message === 'string'
+        ? body.message
+        : typeof body.detail === 'string'
+          ? body.detail
+          : undefined;
     if (message === undefined) return '';
     return typeof body.code === 'string' ? ` — ${body.code}: ${message}` : ` — ${message}`;
   } catch {

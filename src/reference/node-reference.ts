@@ -71,14 +71,18 @@ export const NODE_REFERENCE: Record<FlowNodeType, NodeReference> = {
   subgraph: {
     summary: 'Embeds another flow as a node.',
     whenToUse: 'Reusing a whole flow as a step. Referencing the flow itself is a circular-reference error.',
-    caveats: [],
+    caveats: [
+      'separate_session: true starts the embedded flow as its own session and goes on at once — fire-and-forget; ' +
+        'its result never reaches output_variable_path. Default: wait for the result.',
+    ],
   },
   'webhook-trigger': {
     summary: 'Starts the flow on an incoming webhook; its payload seeds flow state.',
     whenToUse: 'Event-driven flows started by an external HTTP call. The trigger is the interface.',
     caveats: [
-      'The node is pushed without a webhook trigger (path / provider); attach one in the EpicStaff UI — ' +
-        'a repush keeps the attached trigger.',
+      'The node is pushed without a webhook trigger; attach one in the EpicStaff UI — a repush keeps the ' +
+        'attached trigger. Its URL is built from the server\'s public base URL (no ngrok since EpicStaff 1.7); an ' +
+        'offline trigger answers 404.',
     ],
   },
   'telegram-trigger': {
@@ -87,8 +91,8 @@ export const NODE_REFERENCE: Record<FlowNodeType, NodeReference> = {
     caveats: [
       'bot_token_env is stored as the org Secret "es-mcp:<ENV>" on push, which needs a user session ' +
         '(EPICSTAFF_USERNAME / EPICSTAFF_PASSWORD) — EpicStaff does not let API keys manage secrets.',
-      'The node is pushed without a webhook trigger; attach one (ngrok provider) in the EpicStaff UI so ' +
-        'Telegram can reach it.',
+      'The node is pushed without a webhook trigger; attach one in the EpicStaff UI so Telegram can reach it — ' +
+        'the server needs a public https address.',
     ],
   },
   'schedule-trigger': {
@@ -109,6 +113,8 @@ export const NODE_REFERENCE: Record<FlowNodeType, NodeReference> = {
     summary: 'Intended LLM-based classification routing (see caveat — currently unreliable).',
     whenToUse: 'Avoid for now — use a rule-based decision-table for branching that must actually work.',
     caveats: [
+      'Its model: llm_config, or use_default_llm_config: true for the organization default (cdt_llm_config); ' +
+        'fallback_llm_config is retried once when a provider call fails.',
       'Does NOT reliably classify: as currently compiled it routes to the FIRST category regardless ' +
         'of input (no LLM classification call is made). Live-verified 2026-07. Use a rule-based ' +
         'decision-table instead until the backend/emit wires a real classification prompt.',
@@ -132,6 +138,8 @@ export const NODE_REFERENCE: Record<FlowNodeType, NodeReference> = {
       'The collection must have an indexed RAG of the chosen type before the flow runs — push_flow picks the ' +
         'RAG, wait_for_collections waits for indexing. For an {existing: …} collection set rag: naive | graph.',
       'No matches is not an error: the output is the text "No relevant results were found in the knowledge collection."',
+      'A failed search fails the run unless continue_on_search_error: true — then the output is "Knowledge search ' +
+        'is temporarily unavailable, so no results were retrieved." and the flow goes on.',
       'search_method without graph search_configs cannot be read back from EpicStaff (write-only field), so ' +
         'such a node is re-sent (unchanged) on every push.',
     ],

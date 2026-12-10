@@ -528,6 +528,42 @@ describe('administration tools (mock backend)', () => {
     expect(requests('POST', '/api/admin/plugins/weather/uninstall/')).toHaveLength(0);
   });
 
+  // ----- dashboard ---------------------------------------------------------------
+
+  it('get_dashboard flows sends the last 30 days, sort and repeated graph_id, and pages by offset', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+    const row = { graph_id: 5, graph_name: 'Quote', runs: 3, success_rate: 66.7 };
+    route('GET /api/dashboard/flows/', {
+      status: 200,
+      body: { count: 3, next: 'http://es.mock/api/dashboard/flows/?offset=2', previous: null, results: [row, row], flows: [{ graph_id: 5, graph_name: 'Quote' }] },
+    });
+
+    const result = await call('get_dashboard', { view: 'flows', order_by: 'cost_usd', graph_ids: [5, 9], limit: 2 });
+    vi.useRealTimers();
+
+    expect(result.isError, result.text).toBe(false);
+    const query = requests('GET', '/api/dashboard/flows/')[0]!.query;
+    expect(query.get('from')).toBe('2026-11-11');
+    expect(query.get('to')).toBe('2026-12-10');
+    expect(query.get('ordering')).toBe('-cost_usd');
+    expect(query.getAll('graph_id')).toEqual(['5', '9']);
+    expect(result.body.data).toEqual({ from: '2026-11-11', to: '2026-12-10', count: 3, returned: 2, results: [row, row], next_offset: 2 });
+  });
+
+  it('get_dashboard explains an unbuilt report, a turned-off dashboard and a sort key of another view', async () => {
+    route('GET /api/dashboard/report/', { status: 404, body: { code: 'report_not_ready' } });
+    const notReady = await call('get_dashboard', {});
+    expect(notReady.body.error).toMatch(/not built yet/);
+
+    const off = await call('get_dashboard', { view: 'live' });
+    expect(off.body.error).toMatch(/DASHBOARD_ENABLED=false/);
+
+    const wrongSort = await call('get_dashboard', { view: 'sources', order_by: 'runs' });
+    expect(wrongSort.body.error).toMatch(/does not apply to view "sources"/);
+    expect(requests('GET', '/api/dashboard/sources/')).toHaveLength(0);
+  });
+
   // ----- audit -------------------------------------------------------------------
 
   it('search_audit_log mints the audit token once, sends it only to the auditor, and never returns it', async () => {

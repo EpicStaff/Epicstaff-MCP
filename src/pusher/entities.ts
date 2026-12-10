@@ -9,6 +9,7 @@ import { KnowledgeApi } from '../api/knowledge.js';
 import { LlmApi, resolveDefaultEmbeddingConfigId } from '../api/llm.js';
 import { SecretsApi } from '../api/secrets.js';
 import { SurfacesApi } from '../api/surfaces.js';
+import { keepToolConnections, type PythonToolConnection } from '../models/tool-connections.js';
 import { ToolsApi } from '../api/tools.js';
 import { BUILDING_STATUSES, type Venv, VenvsApi } from '../api/venvs.js';
 import {
@@ -436,9 +437,15 @@ export class EntityPusher {
       case 'mcp_tool':
         await this.tools.updateMcpTool(backendId, payload as never);
         return backendId;
-      case 'surface':
+      case 'surface': {
+        const tools = payload['python_tools'] as PythonToolConnection[] | undefined;
+        if (tools) {
+          const current = await this.surfaces.get(backendId);
+          payload = { ...payload, python_tools: keepToolConnections(tools, current.python_tools) };
+        }
         await this.surfaces.update(backendId, payload as never);
         return backendId;
+      }
       case 'agent_definition':
         await this.agentDefinitions.update(backendId, payload as never);
         return backendId;

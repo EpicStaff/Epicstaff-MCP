@@ -151,13 +151,14 @@ function buildStubDeps(dto: GraphDto): DecompilerDeps {
           instruction_list: [{ name: 'Instruction_1.md', content: 'Research things.' }],
           instructions: 'Research things.',
           llm_config: 55,
-          fcm_llm_config: null,
+          use_default_llm_config: false,
+          fallback_llm_config: null,
           default_surfaces: [],
           metadata: {},
           max_iter: 25,
           max_rpm: 10,
           max_execution_time: 600,
-          cache: true,
+          prompt_caching_enabled: false,
           max_retry_limit: 2,
           default_temperature: 0,
           created_at: null,
@@ -174,10 +175,8 @@ function buildStubDeps(dto: GraphDto): DecompilerDeps {
           id: 88,
           org: 1,
           name: 'web-tools',
-          description: '',
           instructions: '',
           owner_agent: null,
-          allow_creation: false,
           python_tools: [],
           mcp_tools: [],
           storage_items: [],
@@ -427,6 +426,98 @@ describe('decompileFlow', () => {
 
     const artifact = await compileFlow(targetDir);
     expect(artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error')).toEqual([]);
+  });
+
+  it('pulls the EpicStaff 1.7 node settings — separate session, continue on search error, default and fallback models', async () => {
+    const dto = buildGraphDto();
+    dto.subgraph_node_list = [
+      {
+        id: 9,
+        node_name: 'notify',
+        graph: 42,
+        subgraph: 60,
+        subgraph_detail: { id: 60, uuid: 'u-60', name: 'Notifier', description: '' },
+        input_map: {},
+        output_variable_path: null,
+        separate_session: true,
+        metadata: nodeMetadata(100, 900),
+      },
+    ];
+    dto.knowledge_node_list = [
+      {
+        id: 6,
+        graph: 42,
+        node_name: 'retrieve',
+        source_collection: 8,
+        search_configs: null,
+        metadata: nodeMetadata(500, 600),
+        input_map: {},
+        output_variable_path: 'variables.docs',
+        query: 'what',
+        rag_type: 'naive',
+        rag_id: 80,
+        continue_on_search_error: true,
+      },
+    ];
+    dto.classification_decision_table_node_list = [
+      {
+        id: 10,
+        created_at: 'x',
+        graph: 42,
+        node_name: 'route',
+        pre_python_code: null,
+        pre_input_map: {},
+        pre_output_variable_path: null,
+        post_python_code: null,
+        post_input_map: {},
+        post_output_variable_path: null,
+        prompt_configs: [],
+        default_llm_config: null,
+        use_default_llm_config: true,
+        fallback_llm_config: 56,
+        default_next_node_id: null,
+        next_error_node_id: null,
+        condition_groups: [
+          {
+            id: 1,
+            classification_decision_table_node: 10,
+            group_name: 'done',
+            order: 1,
+            expression: null,
+            prompt: null,
+            manipulation: null,
+            continue_flag: false,
+            route_code: null,
+            dock_visible: true,
+            field_expressions: {},
+            field_manipulations: {},
+            next_node_id: 4,
+          },
+        ],
+        metadata: nodeMetadata(700, 900),
+      },
+    ];
+    const deps = buildStubDeps(dto);
+    deps.llm = { listConfigs: async () => [{ id: 56, custom_name: 'backup' }] as never };
+
+    await decompileFlow(deps, 42, targetDir);
+
+    const { source, diagnostics } = await loadFlowDirectory(targetDir);
+    expect(diagnostics).toEqual([]);
+    expect(source!.flow.nodes['notify']).toMatchObject({ type: 'subgraph', separate_session: true });
+    expect(source!.flow.nodes['retrieve']).toMatchObject({ type: 'knowledge-retriever', continue_on_search_error: true });
+    const route = source!.flow.nodes['route'];
+    expect(route).toMatchObject({ use_default_llm_config: true, fallback_llm_config: { existing: 'backup' } });
+    expect(route).not.toHaveProperty('llm_config');
+
+    const artifact = await compileFlow(targetDir);
+    expect(artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error')).toEqual([]);
+    const compiled = Object.fromEntries(artifact.graph.nodes.map((node) => [node.node_name, node]));
+    expect(compiled['notify']?.data).toMatchObject({ separate_session: true });
+    expect(compiled['retrieve']?.data).toMatchObject({ continue_on_search_error: true });
+    expect(compiled['route']?.data).toMatchObject({
+      table: { default_llm_config: null, use_default_llm_config: true, fallback_llm_config: { $ref: 'llm_configs.existing:backup' } },
+    });
   });
 
   it('writes a placeholder (with a warning) for a subgraph whose target flow was deleted', async () => {

@@ -41,8 +41,8 @@ The plugin bundles the MCP server as built JS — no npm install needed at use t
    lockfile. The MCP server's own variables (`EPICSTAFF_*`, `ES_MCP_*`) cannot be named there.
    EpicStaff only lets a signed-in user manage secrets (not an API key), so pushing a
    flow with such credentials needs `EPICSTAFF_USERNAME` / `EPICSTAFF_PASSWORD`; the session is
-   refreshed through the refresh token rather than by logging in again. Secrets are immutable: if
-   an env value changes, delete the old `es-mcp:<ENV_NAME>` secret in EpicStaff and push again.
+   refreshed through the refresh token rather than by logging in again. If an env value changes,
+   push stops and names the secret: replace its value with `update_secret` and push again.
 
 Organizations are resolved automatically (`GET /api/profile/`, read with the login session — an API
 key sees only its own organization there) before the first org-scoped call of every server process.
@@ -57,8 +57,9 @@ latest plugin `1.2.*`, whatever EpicStaff patch you run. `main` of this repo tra
 
 | EpicStaff | Plugin |
 |---|---|
-| 1.7 (`developer`, unreleased) | `1.7.0-dev.N` (`main`) |
-| 1.6.x | `1.6.y` (`release/v1.6.x`) |
+| 1.8 (`developer`, unreleased) | `1.8.0-dev.N` (`main`) |
+| 1.7.x | `1.7.y` (`release/v1.7.x`) |
+| 1.6.x | `1.6.y` (`release/v1.6.x`) — does not work with EpicStaff 1.7 (agent models, default model roles, Twilio channels and the error format changed there) |
 | 1.5.x | `1.5.y` (`release/v1.5.x`) — does not work with EpicStaff 1.6 (LLM config settings, exports and node storage access changed there) |
 | 1.4.x | `1.4.y` (`release/v1.4.x`) — does not work with EpicStaff 1.5 (API keys are bound to one organization there) |
 | 1.2.x | `1.2.y` (`release/v1.2.x` line, coming) |
@@ -168,8 +169,7 @@ surfaces:                                 # what an agent may touch
 agents:                                   # AgentDefinitions (the new model)
   researcher:
     instructions: You are a meticulous researcher.   # stored as the agent's one instruction document
-    llm_config: default
-    fcm_llm_config: { existing: "org-default-fcm" }
+    llm_config: default                   # or use_default_llm_config: true (the org default model)
     default_surfaces: [{ surface: web_research, place: all }]
 
 flow:
@@ -237,7 +237,7 @@ the fields selected on the node, which flow source cannot express — select the
 | Venvs | `list_venvs`, `create_venv`, `update_venv`, `delete_venv` |
 | Models | `list_llm_configs`, `list_llm_models`, `create_llm_config`, `update_llm_config`, `delete_llm_config`, `list_embedding_configs`, `create_embedding_config`, `update_embedding_config`, `delete_embedding_config`, `get_settings`, `update_default_models` (incl. the legacy voice / transcription slots), `run_quickstart` |
 | Voice | `list_voice_configs`, `create_voice_config`, `update_voice_config`, `delete_voice_config` (OpenAI Realtime / ElevenLabs / Gemini Live), `create_voice_model`, `delete_voice_model` (custom realtime models), `list_voice_agents`, `set_agent_voice`, `delete_agent_voice`, `list_voice_channels`, `create_voice_channel`, `update_voice_channel`, `delete_voice_channel`, `list_twilio_phone_numbers`, `list_voice_chats`, `get_voice_chat`, `delete_voice_chat` |
-| Secrets | `list_secrets`, `create_secret`, `delete_secret` |
+| Secrets | `list_secrets`, `create_secret`, `update_secret` (rotate in place), `delete_secret` |
 | Key-value tables | `list_key_value_tables`, `create_key_value_table`, `update_key_value_table`, `delete_key_value_table`, `list_key_value_entries`, `write_key_value_entries` |
 | Knowledge | `list_source_collections`, `create_collection`, `attach_rag`, `delete_collection`, `list_documents`, `upload_documents`, `import_documents_from_storage`, `delete_documents`, `get_collection_status`, `wait_for_collections`, `estimate_rag_indexing` (tokens / cost, what-if chunking; naive RAG), `list_indexed_chunks` |
 | Runs | `run_flow`, `run_flow_from_trigger` (a webhook / Telegram trigger with a test payload), `list_telegram_trigger_fields`, `get_session`, `get_session_updates`, `get_session_messages`, `list_sessions`, `stop_session` |
@@ -248,8 +248,9 @@ the fields selected on the node, which flow source cannot express — select the
 | Workspace admin | `admin_list_users`, `admin_create_user`, `admin_set_user_active`, `admin_set_user_superadmin`, `admin_list_memberships`, `admin_add_membership`, `admin_change_membership_role`, `admin_remove_membership`, `admin_list_roles`, `admin_get_role`, `admin_create_role`, `admin_update_role`, `admin_delete_role`, `admin_list_api_keys`, `admin_revoke_api_key`, `admin_list_organizations`, `admin_create_organization`, `admin_rename_organization`, `admin_set_organization_active` |
 | Plugins | `list_plugins`, `list_plugin_activity`, `admin_list_plugins`, `admin_grant_plugin`, `admin_set_plugin_grant_state`, `admin_uninstall_plugin`, `admin_reinstall_plugin` |
 | Audit | `search_audit_log`, `list_audit_presets`, `create_audit_preset`, `update_audit_preset`, `delete_audit_preset` |
+| Dashboard | `get_dashboard` (totals, live sessions, runs and token usage over a date range, per flow, per source, active triggers) |
 
-Credentials never pass through a tool argument or result: `create_secret`, `api_key_env` on
+Credentials never pass through a tool argument or result: `create_secret`, `update_secret`, `api_key_env` on
 `create_llm_config` / `create_embedding_config` / `create_voice_config` / `run_quickstart`, and
 `auth_token_env` on the voice-channel tools read the value from an environment variable of the MCP
 server (stored as an org secret); a secret's value is never returned, nor is a voice channel's routing

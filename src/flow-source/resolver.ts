@@ -154,9 +154,8 @@ export function resolveFlow(source: FlowSource): ResolvedFlow {
   // --- agents ---------------------------------------------------------------
   for (const [agentName, agent] of Object.entries(source.agents)) {
     const basePath = `agents.${agentName}`;
-    resolveEntity(agent.llm_config, 'llm_configs', `${basePath}.llm_config`);
-    if (agent.fcm_llm_config !== undefined) {
-      resolveEntity(agent.fcm_llm_config, 'llm_configs', `${basePath}.fcm_llm_config`);
+    if (agent.llm_config !== undefined) {
+      resolveEntity(agent.llm_config, 'llm_configs', `${basePath}.llm_config`);
     }
     agent.default_surfaces.forEach((entry, index) => {
       resolveEntity(entry.surface, 'surfaces', `${basePath}.default_surfaces[${index}].surface`);
@@ -188,7 +187,10 @@ export function resolveFlow(source: FlowSource): ResolvedFlow {
         break;
       }
       case 'classification-decision-table': {
-        resolveEntity(node.llm_config, 'llm_configs', `${basePath}.llm_config`);
+        if (node.llm_config !== undefined) resolveEntity(node.llm_config, 'llm_configs', `${basePath}.llm_config`);
+        if (node.fallback_llm_config !== undefined) {
+          resolveEntity(node.fallback_llm_config, 'llm_configs', `${basePath}.fallback_llm_config`);
+        }
         node.categories.forEach((category, index) => {
           resolveNodeName(category.next_node, `${basePath}.categories[${index}].next_node`);
         });

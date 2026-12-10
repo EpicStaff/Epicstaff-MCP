@@ -31,6 +31,8 @@ export interface KnowledgeRetrieverNodeData {
   query: string;
   search_method: GraphSearchMethod | null;
   search_configs: AgentSearchConfigs | null;
+  /** EpicStaff 1.7: a failed search writes a "search unavailable" note instead of failing the run. */
+  continue_on_search_error?: boolean;
 }
 
 export interface KnowledgeRetrieverNodeDto extends AuthorshipFields, NumberedNodeDto {
@@ -51,6 +53,7 @@ export interface KnowledgeRetrieverNodeDto extends AuthorshipFields, NumberedNod
   search_method?: GraphSearchMethod | null;
   rag_type: RagType | null;
   rag_id: number | null;
+  continue_on_search_error?: boolean;
   content_hash?: string | null;
 }
 
@@ -65,5 +68,6 @@ export interface KnowledgeRetrieverNodeWrite {
   query: string;
   search_method: GraphSearchMethod | null;
   search_configs: AgentSearchConfigs | null;
+  continue_on_search_error: boolean;
   metadata: NodeDtoMetadata;
 }

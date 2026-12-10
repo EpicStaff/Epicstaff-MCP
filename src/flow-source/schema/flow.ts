@@ -181,6 +181,13 @@ export const subgraphNodeSchema = z.strictObject({
   ),
   input_map: inputMapField,
   output_variable_path: outputVariablePathField,
+  separate_session: z
+    .boolean()
+    .optional()
+    .describe(
+      'true = the embedded flow starts as its own session and this flow carries on at once, without its result ' +
+        '(output_variable_path gets nothing). Default false: wait for the result.',
+    ),
 });
 
 export const webhookTriggerNodeSchema = z.strictObject({
@@ -238,7 +245,17 @@ export const classificationCategorySchema = z.strictObject({
 export const classificationDecisionTableNodeSchema = z.strictObject({
   type: z.literal('classification-decision-table'),
   position: positionField,
-  llm_config: entityRef('LLM config intended to classify the input.'),
+  llm_config: entityRef(
+    'LLM config intended to classify the input. Omit it and set use_default_llm_config: true to follow the ' +
+      "organization's default decision-table model (update_default_models cdt_llm_config).",
+  ).optional(),
+  use_default_llm_config: z
+    .boolean()
+    .optional()
+    .describe("true = follow the organization's default decision-table model; instead of llm_config, not with it."),
+  fallback_llm_config: entityRef(
+    'LLM config retried once when a prompt\'s own config fails with a provider-side error.',
+  ).optional(),
   categories: z
     .array(classificationCategorySchema)
     .min(1)
@@ -296,6 +313,13 @@ export const knowledgeRetrieverNodeSchema = z.strictObject({
     })
     .optional()
     .describe('Optional per-node search parameters, passed through to the backend as-is.'),
+  continue_on_search_error: z
+    .boolean()
+    .optional()
+    .describe(
+      'true = when the search fails, write "Knowledge search is temporarily unavailable…" to output_variable_path ' +
+        'and go on; default false: the run fails.',
+    ),
   input_map: inputMapField,
   output_variable_path: outputVariablePathField,
 });

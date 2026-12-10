@@ -263,6 +263,8 @@ function buildCdtNodePayload(
     ...storageGrantsToPayload(node.postStorageGrants, 'post_'),
     prompt_configs: promptConfigs,
     default_llm_config: tableData?.default_llm_config ?? null,
+    use_default_llm_config: tableData?.use_default_llm_config ?? false,
+    fallback_llm_config: tableData?.fallback_llm_config ?? null,
     ...(defaultRef.backendId != null ? { default_next_node_id: defaultRef.backendId } : {}),
     ...(defaultRef.tempId != null ? { default_next_node_temp_id: defaultRef.tempId } : {}),
     ...(errorRef.backendId != null ? { next_error_node_id: errorRef.backendId } : {}),
@@ -476,6 +478,7 @@ export function buildBulkSavePayload(options: BuildBulkSavePayloadOptions): Bulk
       subgraph: node.data.id,
       input_map: node.input_map || {},
       output_variable_path: node.output_variable_path || null,
+      separate_session: node.data.separate_session ?? false,
       metadata: toNodeMetadata(node),
     })),
     webhook_trigger_node_list: nodeItems(nodeDiff.webhookNodes, (node) => ({
@@ -529,6 +532,7 @@ export function buildBulkSavePayload(options: BuildBulkSavePayloadOptions): Bulk
       query: node.data?.query ?? '',
       search_method: node.data?.search_method ?? null,
       search_configs: node.data?.search_configs ?? null,
+      continue_on_search_error: node.data?.continue_on_search_error ?? false,
       metadata: toNodeMetadata(node),
     })),
     key_value_node_list: nodeItems(nodeDiff.keyValueNodes, (node) => ({

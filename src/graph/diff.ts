@@ -284,6 +284,7 @@ function toSubgraphComparable(node: SubgraphGraphNode): unknown {
     subgraph: node.data.id,
     input_map: node.input_map || {},
     output_variable_path: node.output_variable_path || null,
+    separate_session: node.data.separate_session ?? false,
     metadata: toNodeMetadata(node),
   };
 }
@@ -355,6 +356,7 @@ function toKnowledgeRetrieverComparable(node: KnowledgeRetrieverGraphNode): unkn
     query: data?.query ?? '',
     search_method: data?.search_method ?? null,
     search_configs: data?.search_configs ?? null,
+    continue_on_search_error: data?.continue_on_search_error ?? false,
     metadata: toNodeMetadata(node),
   };
 }
@@ -414,6 +416,8 @@ function toCdtComparable(node: ClassificationDecisionTableGraphNode, allNodes: G
         ...systemOnePromptFields(config),
       })),
     default_llm_config: tableData?.default_llm_config ?? null,
+    use_default_llm_config: tableData?.use_default_llm_config ?? false,
+    fallback_llm_config: tableData?.fallback_llm_config ?? null,
     // Divergence: the frontend compares these uuids raw (its two states share uuids). A pushed
     // state keeps compiler uuids against remote-<type>-<id> ones, so resolve them like next_node_id —
     // compared raw, every table with a default or error route was rewritten on each push.

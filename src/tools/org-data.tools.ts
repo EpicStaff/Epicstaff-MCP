@@ -61,7 +61,7 @@ export function registerOrgDataTools(server: McpServer, context: AppContext): vo
       title: 'Create an org secret',
       description:
         'Store the value of an environment variable of the MCP server as an org Secret. The value never appears ' +
-        'in the tool call or its result. Secrets are immutable (to rotate: delete_secret, then create again). ' +
+        'in the tool call or its result. To rotate an existing secret use update_secret. ' +
         'Python code reads a secret it declares; LLM configs reference one by id (create_llm_config api_key_secret).',
       inputSchema: {
         name: z.string().min(1).max(255).describe('Org-unique secret name.'),
@@ -78,14 +78,45 @@ export function registerOrgDataTools(server: McpServer, context: AppContext): vo
         const api = secrets();
         if (await api.findByName(name)) {
           throw new Error(
-            `A secret named "${name}" already exists. Secrets are immutable — delete_secret it first to replace ` +
-              'its value, or pick another name.',
+            `A secret named "${name}" already exists — replace its value with update_secret, or pick another name.`,
           );
         }
         const value = readCredentialEnv(value_env);
-        const created = await createOrExplainConflict(() => api.create(name, value), name, 'delete_secret + create_secret');
+        const created = await createOrExplainConflict(() => api.create(name, value), name, 'update_secret');
         // Only the id and name go back — never the value, not even the backend's masked tail.
         return { secret: { id: created.id, name: created.name }, source: `environment variable ${value_env}` };
+      }),
+  );
+
+  server.registerTool(
+    'update_secret',
+    {
+      title: 'Replace an org secret\'s value',
+      description:
+        'Replace the value of an existing org Secret in place with the value of an environment variable of the MCP ' +
+        'server (rotate a key). Id and name stay, so every config, tool and flow using the secret gets the new value ' +
+        'from its next run. The value never appears in the tool call or its result. Needs `secrets: update`.',
+      inputSchema: {
+        secret: idOrName.describe('The secret: backend id or exact name (list_secrets).'),
+        value_env: credentialEnvName(
+          'Environment variable of the MCP server holding the new value. EPICSTAFF_* / ES_MCP_* names are refused.',
+        ),
+      },
+    },
+    async ({ secret, value_env }) =>
+      runTool(async () => {
+        await context.auth.ensureAuthenticated();
+        await context.org.requireActiveOrg();
+        const api = secrets();
+        const all = await api.list();
+        const secretId = await resolveNamedRef(secret, 'Secret', async () => all, (row) => row.id, (row) => row.name);
+        const name = all.find((row) => row.id === secretId)?.name ?? String(secretId);
+        const value = readCredentialEnv(value_env);
+        const updated = await api.updateValue(secretId, name, value);
+        return {
+          secret: { id: updated.id, name: updated.name, usage_count: updated.usage_count ?? null },
+          source: `environment variable ${value_env}`,
+        };
       }),
   );
 

@@ -47,8 +47,11 @@ export class QuickstartApi {
     return this.client.post<CreateQuickstartResponse>('quickstart/', { body: request });
   }
 
-  /** Point the org's default models at the most recent quickstart's configs. */
-  async apply(): Promise<DefaultModels> {
-    return this.client.post<DefaultModels>('quickstart/apply/', { body: {} });
+  /**
+   * Point the org's default models at the most recent quickstart's configs. EpicStaff 1.7: only the empty
+   * defaults unless `overwrite` (QuickstartApplyRequest).
+   */
+  async apply(overwrite: boolean): Promise<DefaultModels> {
+    return this.client.post<DefaultModels>('quickstart/apply/', { body: { overwrite } });
   }
 }

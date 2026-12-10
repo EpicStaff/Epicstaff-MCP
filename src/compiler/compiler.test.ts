@@ -323,6 +323,71 @@ flow:
     expect(errors[0]!.message).toMatch(/conditional edges were removed from EpicStaff.*decision-table/);
   });
 
+  it('sends use_default_llm_config instead of llm_config, and warns about the agent fields EpicStaff 1.7 removed', async () => {
+    writeFlow(`
+meta: { name: agent-defaults }
+flow:
+  nodes:
+    start: { type: start }
+    finish: { type: end }
+  edges:
+    - { from: start, to: finish }
+llm_configs:
+  default: { model: gpt-4o }
+agents:
+  on_default: { instructions: hi, use_default_llm_config: true }
+  own: { instructions: hi, llm_config: default, cache: false, fcm_llm_config: default, prompt_caching_enabled: true }
+`);
+    const artifact = await compileFlow(flowDir);
+    expect(artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error')).toEqual([]);
+    const payloadOf = (name: string) => artifact.entities.find((plan) => plan.key === `agents.${name}`)?.payload;
+    expect(payloadOf('on_default')).toMatchObject({ use_default_llm_config: true });
+    expect(payloadOf('on_default')).not.toHaveProperty('llm_config');
+    expect(payloadOf('own')).toMatchObject({ prompt_caching_enabled: true });
+    expect(payloadOf('own')).not.toHaveProperty('use_default_llm_config');
+    expect(payloadOf('own')).not.toHaveProperty('cache');
+    expect(payloadOf('own')).not.toHaveProperty('fcm_llm_config');
+    const warned = artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'warning').map((diagnostic) => diagnostic.path);
+    expect(warned).toEqual(expect.arrayContaining(['agents.own.cache', 'agents.own.fcm_llm_config']));
+  });
+
+  it('refuses an agent with neither llm_config nor use_default_llm_config, or with both', async () => {
+    writeFlow(`
+meta: { name: agent-no-model }
+flow:
+  nodes:
+    start: { type: start }
+    finish: { type: end }
+  edges:
+    - { from: start, to: finish }
+llm_configs:
+  default: { model: gpt-4o }
+agents:
+  none: { instructions: hi }
+  both: { instructions: hi, llm_config: default, use_default_llm_config: true }
+`);
+    const artifact = await compileFlow(flowDir);
+    const errors = artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+    expect(errors.map((diagnostic) => diagnostic.path).sort()).toEqual(['agents.both.llm_config', 'agents.none.llm_config']);
+    expect(errors[0]!.message).toMatch(/either llm_config or use_default_llm_config/);
+  });
+
+  it('refuses a classification table with neither llm_config nor use_default_llm_config', async () => {
+    writeFlow(`
+meta: { name: cdt-no-model }
+flow:
+  nodes:
+    start: { type: start }
+    route: { type: classification-decision-table, categories: [{ name: done, next_node: finish }] }
+    finish: { type: end }
+  edges:
+    - { from: start, to: route }
+`);
+    const artifact = await compileFlow(flowDir);
+    const errors = artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error');
+    expect(errors).toEqual([expect.objectContaining({ path: 'flow.nodes.route.llm_config' })]);
+  });
+
   it('warns that python libraries are not installed (EpicStaff replaced them with venvs) and does not send them', async () => {
     writeFlow(`
 meta: { name: libraries }

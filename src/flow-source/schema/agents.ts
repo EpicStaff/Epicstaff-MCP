@@ -11,6 +11,8 @@ import {
   type EntityRef,
 } from './common.js';
 
+const REMOVED_IN_1_7 = 'REMOVED in EpicStaff 1.7 — not sent, delete it';
+
 export const surfacePlaceSchema = z
   .enum(['all', 'flow', 'chat'])
   .describe('Where this default surface applies: everywhere, only in flows, or only in chat.');
@@ -49,8 +51,19 @@ export const agentDefinitionSchema = z
       .string()
       .default('')
       .describe('Boot instructions — the agent system prompt.'),
-    llm_config: entityRef('LLM config the agent thinks with.'),
-    fcm_llm_config: entityRef('Separate LLM config used for function calling.').optional(),
+    llm_config: entityRef(
+      'LLM config the agent thinks with. Omit it and set use_default_llm_config: true to use the ' +
+        "organization's default agent model instead.",
+    ).optional(),
+    use_default_llm_config: z
+      .boolean()
+      .optional()
+      .describe(
+        "true = use the organization's default agent model (update_default_models), resolved when a run starts; " +
+          'instead of llm_config, not with it.',
+      ),
+    /** Removed in EpicStaff 1.7 — parsed loosely so the compiler can warn instead of refusing an older source. */
+    fcm_llm_config: z.unknown().optional().describe(`${REMOVED_IN_1_7} (the function calling model was removed).`),
     max_iter: z
       .number()
       .int()
@@ -69,7 +82,15 @@ export const agentDefinitionSchema = z
       .positive()
       .optional()
       .describe('Maximum execution time per run, in seconds. Unlimited when omitted.'),
-    cache: z.boolean().default(true).describe('Whether tool-result caching is enabled.'),
+    prompt_caching_enabled: z
+      .boolean()
+      .optional()
+      .describe(
+        'Send prompt-cache markers on Claude models that take them (the backend turns it off for other models). ' +
+          'The first call of a prompt costs 25% more on input, repeats within 5 minutes 5–10%. Default off.',
+      ),
+    /** Removed in EpicStaff 1.7 — parsed loosely so the compiler can warn instead of refusing an older source. */
+    cache: z.unknown().optional().describe(`${REMOVED_IN_1_7} (tool-result caching; see prompt_caching_enabled).`),
     max_retry_limit: z
       .number()
       .int()
@@ -84,6 +105,15 @@ export const agentDefinitionSchema = z
       .record(z.string(), z.unknown())
       .default({})
       .describe('Free-form metadata stored with the agent definition.'),
+  })
+  .superRefine((agent, ctx) => {
+    if ((agent.llm_config === undefined) === (agent.use_default_llm_config !== true)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['llm_config'],
+        message: 'set either llm_config or use_default_llm_config: true (not both, not neither)',
+      });
+    }
   })
   .describe('One AgentDefinition, keyed by its symbolic name.');
 

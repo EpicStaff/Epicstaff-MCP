@@ -513,7 +513,6 @@ function buildSurfacePlans(source: FlowSource, registry: RefRegistry): EntityPla
   return Object.entries(source.surfaces).map(([name, surface]) =>
     upsertPlan('surfaces', name, 'surface', surface, {
       name,
-      ...(surface.description !== undefined ? { description: surface.description } : {}),
       instructions: surface.instructions,
       owner_agent:
         surface.owner_agent !== undefined ? registry.ref('agents', surface.owner_agent) : null,
@@ -548,17 +547,28 @@ function buildSurfacePlans(source: FlowSource, registry: RefRegistry): EntityPla
 }
 
 /** Payload template shaped like `CreateAgentDefinitionRequest` (src/api/agent-definitions.ts). */
-function buildAgentPlans(source: FlowSource, registry: RefRegistry): EntityPlan[] {
-  return Object.entries(source.agents).map(([name, agent]) =>
-    upsertPlan('agents', name, 'agent_definition', agent, {
+function buildAgentPlans(source: FlowSource, registry: RefRegistry, diagnostics: Diagnostic[]): EntityPlan[] {
+  return Object.entries(source.agents).map(([name, agent]) => {
+    for (const removed of ['cache', 'fcm_llm_config'] as const) {
+      if (agent[removed] !== undefined) {
+        diagnostics.push(
+          makeWarning(
+            `agents.${name}.${removed}`,
+            `EpicStaff 1.7 removed \`${removed}\` — it is NOT sent; delete it from the source` +
+              (removed === 'cache' ? ' (prompt_caching_enabled is a different, Claude-only setting).' : '.'),
+          ),
+        );
+      }
+    }
+    return upsertPlan('agents', name, 'agent_definition', agent, {
       name,
       // The backend takes instructions as a list of named documents; flow source holds one text.
       instruction_list: toInstructionList(agent.instructions),
       ...(agent.description !== undefined ? { description: agent.description } : {}),
-      llm_config: registry.ref('llm_configs', agent.llm_config),
-      ...(agent.fcm_llm_config !== undefined
-        ? { fcm_llm_config: registry.ref('llm_configs', agent.fcm_llm_config) }
-        : {}),
+      // The backend refuses both together; a non-null llm_config turns the default off.
+      ...(agent.llm_config !== undefined
+        ? { llm_config: registry.ref('llm_configs', agent.llm_config) }
+        : { use_default_llm_config: true }),
       default_surfaces: agent.default_surfaces.map((entry) => ({
         surface: registry.ref('surfaces', entry.surface),
         place: entry.place,
@@ -569,10 +579,10 @@ function buildAgentPlans(source: FlowSource, registry: RefRegistry): EntityPlan[
       ...(agent.max_execution_time !== undefined
         ? { max_execution_time: agent.max_execution_time }
         : {}),
-      cache: agent.cache,
+      ...(agent.prompt_caching_enabled !== undefined ? { prompt_caching_enabled: agent.prompt_caching_enabled } : {}),
       max_retry_limit: agent.max_retry_limit,
-    }),
-  );
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -829,7 +839,10 @@ async function buildGraph(
           type: 'subgraph',
           // {$ref: "flows.…"} in a numeric position — no EntityPlan exists for
           // flows; the pusher resolves flow names directly (see module doc).
-          data: { id: registry.ref('flows', node.graph) as unknown as number },
+          data: {
+            id: registry.ref('flows', node.graph) as unknown as number,
+            separate_session: node.separate_session ?? false,
+          },
         });
         break;
 
@@ -956,7 +969,15 @@ async function buildGraph(
                 next_node: uuidOf(category.next_node),
               })),
               prompts: {},
-              default_llm_config: registry.ref('llm_configs', node.llm_config) as unknown as number,
+              default_llm_config:
+                node.llm_config !== undefined
+                  ? (registry.ref('llm_configs', node.llm_config) as unknown as number)
+                  : null,
+              use_default_llm_config: node.llm_config === undefined,
+              fallback_llm_config:
+                node.fallback_llm_config !== undefined
+                  ? (registry.ref('llm_configs', node.fallback_llm_config) as unknown as number)
+                  : null,
               default_next_node:
                 node.default_next_node !== undefined ? uuidOf(node.default_next_node) : null,
               next_error_node: null,
@@ -1018,6 +1039,7 @@ async function buildGraph(
                       : {}),
                   }
                 : null,
+            continue_on_search_error: node.continue_on_search_error ?? false,
           },
         });
         break;
@@ -1141,7 +1163,7 @@ export async function emitFlow(source: FlowSource, flowDir: string): Promise<Emi
   const mcpToolPlans = buildMcpToolPlans(source, diagnostics);
   const knowledgePlans = buildKnowledgePlans(source, flowDir, registry);
   const surfacePlans = buildSurfacePlans(source, registry);
-  const agentPlans = buildAgentPlans(source, registry);
+  const agentPlans = buildAgentPlans(source, registry, diagnostics);
 
   const { nodes, edges, layoutConnections } = await buildGraph(
     source,

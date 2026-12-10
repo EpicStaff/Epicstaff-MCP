@@ -50,15 +50,17 @@ create_voice_config   set_agent_voice            create_voice_channel           
 3. **Try it** — the user talks to the agent in the EpicStaff Chats page (a live audio session is not
    something an MCP tool can hold).
 4. **Phone line (optional)** — `list_voice_channels` first (reuse; it shows each channel's agent,
-   number and webhook trigger). Otherwise `create_voice_channel(name, agent, account_sid,
-   auth_token_env, phone_number, webhook_trigger)`:
+   number and the voice address Twilio calls). Otherwise `create_voice_channel(name, agent,
+   account_sid, auth_token_env, phone_number)`:
    - The Twilio auth token: `auth_token_env` / `auth_token_secret`, like any credential.
-   - `webhook_trigger`: id of an existing **public (ngrok)** webhook trigger — localhost is refused,
-     Twilio must reach it. Without one the channel cannot take calls.
+   - Twilio calls the channel at `<public base URL>/voice/<token>`. EpicStaff must have a **public
+     https** base URL (`WEBHOOK_PUBLIC_BASE_URL` of the deployment); otherwise the channel shows a
+     `voice_url_error` and the number's webhook is not configured — fix the deployment, not the channel.
    - It saves the channel, then the Twilio settings, then points the number's voice webhook at the
      channel. A partial failure says what was saved and how to fix it (`update_voice_channel`).
    - `list_twilio_phone_numbers` lists the account's numbers and which channel each routes to.
-   - `update_voice_channel(configure_webhook: true)` re-points the number (e.g. after a tunnel change).
+   - `update_voice_channel(configure_webhook: true)` re-points the number (e.g. after the public
+     address changed). `enabled: false` takes the channel offline.
 
 ## Reading history
 

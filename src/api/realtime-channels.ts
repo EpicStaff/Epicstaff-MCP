@@ -1,6 +1,5 @@
 import type { ApiClient } from '../http/client.js';
 import type { AuthorshipFields } from '../models/authorship.js';
-import type { WebhookTriggerModel } from '../models/nodes/webhook-trigger-node.js';
 import { type Paginated, unwrap } from './paging.js';
 
 /**
@@ -9,16 +8,19 @@ import { type Paginated, unwrap } from './paging.js';
  *
  * A `realtime-channels/` row routes inbound phone calls to an agent's voice settings
  * (`realtime_agent_definition`); its Twilio half lives in `twilio-channels/` (keyed by the channel
- * id): the account SID, the org Secret holding the Twilio auth token, the phone number and the
- * webhook trigger whose public URL Twilio calls. Deleting a channel moves it to the recycle bin.
+ * id): the account SID, the org Secret holding the Twilio auth token and the phone number. Since EpicStaff 1.7
+ * (EST-5178) Twilio calls the channel's own voice address `<WEBHOOK_PUBLIC_BASE_URL>/voice/<token>` — no webhook
+ * trigger. Deleting a channel moves it to the recycle bin.
  */
 export interface TwilioChannel {
   channel: number;
   account_sid: string;
   auth_token_secret_id: number | null;
   phone_number: string | null;
-  /** Expanded on read (_TwilioChannelReadSerializer); written as a bare webhook-trigger id. */
-  webhook_trigger: WebhookTriggerModel | null;
+  /** The address Twilio calls — carries the channel's routing token; null without a public base URL. */
+  voice_url: string | null;
+  /** Why Twilio cannot call this server (the public base URL is not public https); null when it can. */
+  voice_url_error: string | null;
 }
 
 export interface RealtimeChannel extends Partial<AuthorshipFields> {
@@ -57,7 +59,6 @@ export interface CreateTwilioChannelRequest {
    */
   auth_token_secret_id: number;
   phone_number?: string | null;
-  webhook_trigger?: number | null;
 }
 
 export type UpdateTwilioChannelRequest = Partial<Omit<CreateTwilioChannelRequest, 'channel'>>;

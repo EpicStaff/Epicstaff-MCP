@@ -39,10 +39,6 @@ describe('resolveFlow', () => {
       kind: 'local',
       name: 'default',
     });
-    expect(findResolution(resolved, 'agents.researcher.fcm_llm_config')).toEqual({
-      kind: 'existing',
-      remoteName: 'org-default-fcm',
-    });
     expect(findResolution(resolved, 'agents.researcher.default_surfaces[0].surface')).toEqual({
       kind: 'local',
       name: 'web_research',

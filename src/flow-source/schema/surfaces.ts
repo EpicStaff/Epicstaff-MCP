@@ -119,7 +119,10 @@ const surfaceKnowledgeEntrySchema = z
 
 /** Shared body of catalog and inline surfaces. */
 const surfaceBodyShape = {
-  description: z.string().optional().describe('What this surface bundles and why.'),
+  description: z
+    .string()
+    .optional()
+    .describe('A note for readers of this file only: EpicStaff surfaces have no description, so it is not sent.'),
   instructions: z
     .string()
     .default('')

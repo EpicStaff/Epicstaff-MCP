@@ -52,7 +52,7 @@ if (!existsSync(DIST)) {
 process.env.ES_MCP_STATE_DIR ??= join(OUT, 'state');
 const MODEL = process.env.REG_LLM_MODEL ?? 'gpt-4o-mini';
 const PROVIDER = process.env.REG_LLM_PROVIDER ?? 'openai';
-// A fixed, obviously fake bot token: secrets are immutable, so a per-run value would conflict.
+// A fixed, obviously fake bot token: push refuses an env value that differs from the stored secret.
 const FAKE_TELEGRAM_TOKEN = '111111111:regression-fake-telegram-token';
 const TELEGRAM_TOKEN_ENV = 'REGRESSION_FAKE_TG_TOKEN';
 
@@ -890,6 +890,10 @@ flow:
   const secret = await step(server, 'cov: create_secret from an env var (value never echoed)', 'create_secret', { name: `${prefix}-secret`, value_env: 'STRESS_OPENAI_KEY' }, (response) =>
     (response.ok && !response.text.includes(process.env.STRESS_OPENAI_KEY ?? '\u0000') && !('tail' in response.data.secret)) || failure(response),
   );
+  // Same env value re-sent: the LLM steps below keep working with it.
+  await step(server, 'cov: update_secret replaces the value in place (never echoed)', 'update_secret', { secret: `${prefix}-secret`, value_env: 'STRESS_OPENAI_KEY' }, (response) =>
+    (response.ok && response.data.secret.id === secret.data?.secret?.id && !response.text.includes(process.env.STRESS_OPENAI_KEY ?? '\u0000')) || failure(response),
+  );
   const llm = await step(server, 'cov: create_llm_config (key by secret name)', 'create_llm_config', {
     name: `${prefix}-llm`, model: MODEL, provider: PROVIDER, api_key_secret: `${prefix}-secret`, temperature: 0.2,
   }, (response) => (response.ok && response.data.config.api_key_secret_id === secret.data?.secret?.id) || failure(response));
@@ -911,9 +915,22 @@ flow:
   }
   binnedId('secret', await step(server, 'cov: delete_secret', 'delete_secret', { secret: `${prefix}-secret` }));
   // A no-op write: the current value is sent back, so the org's defaults never change.
-  const memoryLlm = settings.data?.default_models?.memory_llm_config?.id ?? null;
-  await step(server, 'cov: update_default_models (current value re-sent)', 'update_default_models', { memory_llm_config: memoryLlm }, (response) =>
-    (response.ok && response.data.memory_llm_config === memoryLlm) || failure(response),
+  const cdtLlm = settings.data?.default_models?.cdt_llm_config?.id ?? null;
+  await step(server, 'cov: update_default_models (current value re-sent)', 'update_default_models', { cdt_llm_config: cdtLlm }, (response) =>
+    (response.ok && response.data.cdt_llm_config === cdtLlm) || failure(response),
+  );
+  // Dashboard (EpicStaff 1.7): read-only. A fresh organization may not have its first report yet.
+  await step(server, 'cov: get_dashboard overview', 'get_dashboard', {}, (response) =>
+    (response.ok && typeof response.data.totals === 'object') || /not built yet/.test(response.error ?? '') || failure(response),
+  );
+  await step(server, 'cov: get_dashboard live', 'get_dashboard', { view: 'live' }, (response) =>
+    (response.ok && typeof response.data.running === 'number') || failure(response),
+  );
+  await step(server, 'cov: get_dashboard flows (cost, paged)', 'get_dashboard', { view: 'flows', order_by: 'cost_usd', limit: 5 }, (response) =>
+    (response.ok && Array.isArray(response.data.results) && typeof response.data.from === 'string') || failure(response),
+  );
+  await step(server, 'cov: get_dashboard refuses a reversed range clearly', 'get_dashboard', { view: 'usage', from: '2026-12-10', to: '2026-12-01' }, (response) =>
+    (!response.ok && /from: Must not be after/.test(response.error ?? '')) || response.text.slice(0, 300),
   );
   skip('cov: quickstart', 'run_quickstart', 'creates backend-named configs (and possibly realtime ones) the suite cannot attribute and remove');
 

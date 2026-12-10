@@ -111,10 +111,13 @@ export interface AudioToTextGraphNode extends GraphNodeBase {
   type: 'audio-to-text';
 }
 
-/** `data.id` is the referenced subgraph's id — null when that flow was deleted (SET_NULL). */
+/**
+ * `data.id` is the referenced subgraph's id — null when that flow was deleted (SET_NULL).
+ * `separate_session` (EpicStaff 1.7): the child flow runs as its own session and this one goes on without its result.
+ */
 export interface SubgraphGraphNode extends GraphNodeBase {
   type: 'subgraph';
-  data: { id: number | null };
+  data: { id: number | null; separate_session?: boolean };
 }
 
 export interface WebhookTriggerGraphNode extends GraphNodeBase {
@@ -257,6 +260,8 @@ export interface CdtTableState {
   condition_groups?: CdtConditionGroupState[];
   prompts?: Record<string, CdtPromptConfigState>;
   default_llm_config?: number | null;
+  use_default_llm_config?: boolean;
+  fallback_llm_config?: number | null;
   /** Client uuid of the default branch target (falls back to default-port edge lookup). */
   default_next_node?: string | null;
   /** Client uuid of the error branch target (falls back to error-port edge lookup). */

@@ -78,7 +78,7 @@ class MockBackend {
     if (key === 'GET /api/source-collections/') return { status: 200, body: this.collections };
     if (key === 'GET /api/embedding-configs/') return { status: 200, body: this.embeddingConfigs };
     if (key === 'GET /api/agent-labels/') return { status: 200, body: this.agentGroups };
-    if (key === 'GET /api/default-models/') return { status: 200, body: { memory_embedding_config: 71 } };
+    if (key === 'GET /api/default-models/') return { status: 200, body: { embedding_config: 71 } };
 
     // surface CRUD
     if (key === 'POST /api/surfaces/') {
@@ -87,7 +87,7 @@ class MockBackend {
     }
     if (/^GET \/api\/surfaces\/\d+\/$/.test(key)) {
       const id = Number(path.split('/')[3]);
-      return { status: 200, body: { id, name: 'Docs', description: '', instructions: '', owner_agent: null, allow_creation: false, python_tools: [], mcp_tools: [], storage_items: [], knowledge: [] } };
+      return { status: 200, body: { id, name: 'Docs', instructions: '', owner_agent: null, python_tools: [], mcp_tools: [], storage_items: [], knowledge: [] } };
     }
     // EpicStaff has no PUT for surfaces any more — only PATCH.
     if (/^PATCH \/api\/surfaces\/\d+\/$/.test(key)) {
@@ -398,7 +398,7 @@ describe('catalog tools (mock backend)', () => {
     // A fresh server process: beforeEach's context already ran (and cached) its check.
     const server = new CaptureServer();
     registerCatalogTools(server as unknown as McpServer, createContext(loadConfig(ENV)));
-    backend.overrides.set('GET /api/system-info/', { status: 200, body: { version: 'v1.7.0' } });
+    backend.overrides.set('GET /api/system-info/', { status: 200, body: { version: 'v1.8.0' } });
     const result = parse(await server.handlers.get('create_collection')!({ name: 'TooNew' }));
     expect(result.ok).toBe(false);
     expect(result.error).toContain('ES_MCP_SKIP_VERSION_CHECK');

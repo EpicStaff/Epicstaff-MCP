@@ -1,5 +1,6 @@
 import type { ApiClient } from '../http/client.js';
 import type { AuthorshipFields } from '../models/authorship.js';
+import type { PythonToolConnection } from '../models/tool-connections.js';
 
 /**
  * Surface API — ported from features/agent-definitions/services/surfaces-api.service.ts
@@ -9,7 +10,8 @@ import type { AuthorshipFields } from '../models/authorship.js';
 export type ToolMode = 'allow' | 'deny';
 export type PermTriState = 'allow' | 'unset' | 'deny';
 
-export interface SurfacePythonTool {
+/** A python tool connection (see models/tool-connections.ts for its id / name / description / settings). */
+export interface SurfacePythonTool extends PythonToolConnection {
   python_tool: number;
   mode: ToolMode;
 }
@@ -59,12 +61,10 @@ export interface Surface extends AuthorshipFields {
   id: number;
   org: number;
   name: string;
-  description: string;
   instructions: string;
   owner_agent: number | null;
   /** Agent group (an `agent-labels/` id). Always null on an owned surface — only shared surfaces are grouped. */
   group: number | null;
-  allow_creation: boolean;
   python_tools: SurfacePythonTool[];
   mcp_tools: SurfaceMcpTool[];
   storage_items: SurfaceStorageItem[];
@@ -73,11 +73,9 @@ export interface Surface extends AuthorshipFields {
 
 export interface CreateSurfaceRequest {
   name: string;
-  description?: string;
   instructions?: string;
   owner_agent?: number | null;
   group?: number | null;
-  allow_creation?: boolean;
   python_tools?: SurfacePythonTool[];
   mcp_tools?: SurfaceMcpTool[];
   storage_items?: SurfaceStorageItem[];
