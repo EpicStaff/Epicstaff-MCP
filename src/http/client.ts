@@ -19,7 +19,8 @@ import { ApiError, toApiError } from './errors.js';
  *  - errors: normalize 400/422 `{errors:[{field,value,reason}]}` bodies into ApiError.
  */
 export interface RequestOptions {
-  query?: Record<string, string | number | boolean | undefined>;
+  /** An array value repeats the key (`graph_id=1&graph_id=2`), as Angular HttpParams and DRF ListField expect. */
+  query?: Record<string, string | number | boolean | ReadonlyArray<string | number> | undefined>;
   body?: unknown;
   /** Multipart body — used by document upload; takes precedence over `body`. */
   formData?: FormData;
@@ -181,7 +182,9 @@ export class EpicStaffClient {
     const url = new URL(path.replace(/^\//, ''), this.config.apiUrl);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
-        if (value !== undefined) {
+        if (Array.isArray(value)) {
+          for (const item of value) url.searchParams.append(key, String(item));
+        } else if (value !== undefined) {
           url.searchParams.set(key, String(value));
         }
       }

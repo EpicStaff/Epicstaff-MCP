@@ -267,6 +267,11 @@
       "reason": "Suggested search settings for a surface's knowledge entry (editor helper) \u2014 not exposed yet."
     },
     {
+      "pattern": "graph-rag/table-link-pairs/",
+      "category": "backlog",
+      "reason": "EpicStaff 1.7: links between table columns that Graph RAG uses when it indexes tables. MCP does not configure Graph RAG at that level yet."
+    },
+    {
       "pattern": "graph-rag/suggest-search-params/",
       "category": "backlog",
       "reason": "Suggested graph search settings for a surface's knowledge entry (editor helper) \u2014 not exposed yet."

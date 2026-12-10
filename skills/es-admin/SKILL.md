@@ -1,6 +1,6 @@
 ---
 name: es-admin
-description: Administer an EpicStaff instance and workspace — the configured user's account and personal API keys, first-run setup of a fresh instance, users, organization memberships, roles, everyone's API keys, organizations, plugins (discovery, grants, suspend, uninstall) and the audit trail (search, saved presets). Use when the user asks who has access to what, to onboard/offboard people, change roles or permissions, issue/revoke API keys, manage plugins, look into what ran (audit), or set up a brand-new instance. Not for building flows.
+description: Administer an EpicStaff instance and workspace — the configured user's account and personal API keys, first-run setup of a fresh instance, users, organization memberships, roles, everyone's API keys, organizations, plugins (discovery, grants, suspend, uninstall), the audit trail (search, saved presets) and the dashboard (usage, costs, live sessions). Use when the user asks who has access to what, to onboard/offboard people, change roles or permissions, issue/revoke API keys, manage plugins, look into what ran (audit) or how flows are doing and what they cost (dashboard), or set up a brand-new instance. Not for building flows.
 ---
 
 # Administer EpicStaff
@@ -46,6 +46,7 @@ yet: then start at **First-run setup**.
 | Plugins in the active organization | members; activity and service accounts need `audit: read` | `list_plugins`, `list_plugin_activity` |
 | Plugin administration | superadmin | `admin_list_plugins`, `admin_grant_plugin`, `admin_set_plugin_grant_state`, `admin_uninstall_plugin`, `admin_reinstall_plugin`, `list_plugin_activity(all_organizations)` |
 | Audit trail | `audit: read` in the active organization | `search_audit_log`, `list_audit_presets`, `create_audit_preset`, `update_audit_preset`, `delete_audit_preset` |
+| Dashboard | `dashboard: read` in the active organization | `get_dashboard` |
 | First-run setup | the instance owner, once | `get_setup_status`, `complete_first_setup` |
 
 `get_my_account` shows the user's effective permissions per organization — check it when unsure whether
@@ -88,6 +89,12 @@ owning session/node, or `{ full_session_history: true }` for whole runs. Page wi
 useful search with `create_audit_preset` and reuse it via `search_audit_log(preset)`. Long values come
 back cut at 2000 characters. If the auditor is unreachable, the deployment has the audit trail off or
 `EPICSTAFF_BASE_URL` points past the web entry point.
+
+**How is it going?** `get_dashboard` answers usage questions in one call per view: `overview` (totals),
+`live` (running / waiting now), `usage` (runs and tokens per day|month|year), `flows` (success rate, p95,
+cost per flow — `order_by: 'cost_usd'`), `sources` (which user, API key or trigger used the tokens),
+`triggers` (active triggers). Ranges default to the last 30 days. Answer with a sentence or a small table;
+say when `cost_usd` is a lower bound (`unknown_cost_count > 0`).
 
 ## First-run setup
 

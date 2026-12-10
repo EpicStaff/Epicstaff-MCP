@@ -248,6 +248,7 @@ the fields selected on the node, which flow source cannot express — select the
 | Workspace admin | `admin_list_users`, `admin_create_user`, `admin_set_user_active`, `admin_set_user_superadmin`, `admin_list_memberships`, `admin_add_membership`, `admin_change_membership_role`, `admin_remove_membership`, `admin_list_roles`, `admin_get_role`, `admin_create_role`, `admin_update_role`, `admin_delete_role`, `admin_list_api_keys`, `admin_revoke_api_key`, `admin_list_organizations`, `admin_create_organization`, `admin_rename_organization`, `admin_set_organization_active` |
 | Plugins | `list_plugins`, `list_plugin_activity`, `admin_list_plugins`, `admin_grant_plugin`, `admin_set_plugin_grant_state`, `admin_uninstall_plugin`, `admin_reinstall_plugin` |
 | Audit | `search_audit_log`, `list_audit_presets`, `create_audit_preset`, `update_audit_preset`, `delete_audit_preset` |
+| Dashboard | `get_dashboard` (totals, live sessions, runs and token usage over a date range, per flow, per source, active triggers) |
 
 Credentials never pass through a tool argument or result: `create_secret`, `api_key_env` on
 `create_llm_config` / `create_embedding_config` / `create_voice_config` / `run_quickstart`, and
