@@ -513,7 +513,6 @@ function buildSurfacePlans(source: FlowSource, registry: RefRegistry): EntityPla
   return Object.entries(source.surfaces).map(([name, surface]) =>
     upsertPlan('surfaces', name, 'surface', surface, {
       name,
-      ...(surface.description !== undefined ? { description: surface.description } : {}),
       instructions: surface.instructions,
       owner_agent:
         surface.owner_agent !== undefined ? registry.ref('agents', surface.owner_agent) : null,

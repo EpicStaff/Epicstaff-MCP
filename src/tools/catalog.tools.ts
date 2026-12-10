@@ -65,7 +65,6 @@ const surfaceKnowledgeEntrySchema = z.strictObject({
 
 /** Shared editable body of a catalog surface (create replaces, update merges). */
 const surfaceBodyShape = {
-  description: z.string().optional().describe('What this surface bundles and why.'),
   instructions: z
     .string()
     .optional()
@@ -83,7 +82,6 @@ const surfaceBodyShape = {
       'Agent group (list_labels scope "agent"): id or name; null = ungrouped. Shared surfaces only — setting ' +
         'owner_agent ungroups the surface.',
     ),
-  allow_creation: z.boolean().optional().describe('Whether the agent may create new files in this surface.'),
   python_tools: z.array(surfaceToolEntrySchema).optional().describe('Python tool grants.'),
   mcp_tools: z.array(surfaceToolEntrySchema).optional().describe('MCP tool grants.'),
   storage_items: z.array(surfaceStorageItemSchema).optional().describe('Per-file storage permissions.'),
@@ -91,11 +89,9 @@ const surfaceBodyShape = {
 } as const;
 
 type SurfaceBodyInput = {
-  description?: string;
   instructions?: string;
   owner_agent?: number | string | null;
   group?: number | string | null;
-  allow_creation?: boolean;
   python_tools?: Array<{ tool: number | string; mode: 'allow' | 'deny' }>;
   mcp_tools?: Array<{ tool: number | string; mode: 'allow' | 'deny' }>;
   storage_items?: Array<{
@@ -248,9 +244,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
   /** Resolve a friendly surface body into the backend `CreateSurfaceRequest` wire shape. */
   async function buildSurfaceRequest(name: string, body: SurfaceBodyInput): Promise<CreateSurfaceRequest> {
     const request: CreateSurfaceRequest = { name };
-    if (body.description !== undefined) request.description = body.description;
     if (body.instructions !== undefined) request.instructions = body.instructions;
-    if (body.allow_creation !== undefined) request.allow_creation = body.allow_creation;
     if (body.owner_agent !== undefined) {
       request.owner_agent = body.owner_agent === null ? null : await resolveAgent(body.owner_agent);
     }
@@ -848,9 +842,7 @@ function mergeSurfaceBody(
   body: SurfaceBodyInput,
 ): { name: string; body: SurfaceBodyInput } {
   const merged: SurfaceBodyInput = {
-    description: body.description ?? current.description,
     instructions: body.instructions ?? current.instructions,
-    allow_creation: body.allow_creation ?? current.allow_creation,
     owner_agent: body.owner_agent !== undefined ? body.owner_agent : current.owner_agent,
     // Not carried over: an omitted group stays as stored, and the backend ungroups a surface that gains an owner.
     group: body.group,

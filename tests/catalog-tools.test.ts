@@ -87,7 +87,7 @@ class MockBackend {
     }
     if (/^GET \/api\/surfaces\/\d+\/$/.test(key)) {
       const id = Number(path.split('/')[3]);
-      return { status: 200, body: { id, name: 'Docs', description: '', instructions: '', owner_agent: null, allow_creation: false, python_tools: [], mcp_tools: [], storage_items: [], knowledge: [] } };
+      return { status: 200, body: { id, name: 'Docs', instructions: '', owner_agent: null, python_tools: [], mcp_tools: [], storage_items: [], knowledge: [] } };
     }
     // EpicStaff has no PUT for surfaces any more — only PATCH.
     if (/^PATCH \/api\/surfaces\/\d+\/$/.test(key)) {

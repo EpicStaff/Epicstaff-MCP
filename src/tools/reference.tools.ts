@@ -173,7 +173,6 @@ export function registerReferenceTools(server: McpServer, context: AppContext): 
         return list.map((surface) => ({
           id: surface.id,
           name: surface.name,
-          description: surface.description,
           owner_agent: surface.owner_agent,
           python_tools: surface.python_tools.length,
           mcp_tools: surface.mcp_tools.length,
