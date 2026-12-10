@@ -28658,6 +28658,9 @@ var ApiError = class extends Error {
   validationErrors;
   bodyExcerpt;
 };
+function describeIssues(issues) {
+  return issues.map((issue2) => issue2.field ? `${issue2.field}: ${issue2.reason}` : issue2.reason).join("; ");
+}
 function isValidationBody(body) {
   return typeof body === "object" && body !== null && Array.isArray(body.errors) && body.errors.every((item) => typeof item === "object" && item !== null);
 }
@@ -28671,12 +28674,11 @@ async function toApiError(response, url) {
   }
   if ((response.status === 400 || response.status === 422) && isValidationBody(body)) {
     const issues = body.errors.map((item) => ({
-      field: String(item.field ?? ""),
+      field: String(item.field ?? item.attr ?? ""),
       value: item.value,
-      reason: String(item.reason ?? "")
+      reason: String(item.reason ?? item.detail ?? "")
     }));
-    const summary = issues.map((issue2) => `${issue2.field}: ${issue2.reason}`).join("; ");
-    return new ApiError(response.status, url, `Validation failed \u2014 ${summary}`, issues, excerpt(raw));
+    return new ApiError(response.status, url, `Validation failed \u2014 ${describeIssues(issues)}`, issues, excerpt(raw));
   }
   if (response.status === 403) {
     return new ApiError(
@@ -28795,7 +28797,9 @@ var EpicStaffClient = class {
     const url = new URL(path6.replace(/^\//, ""), this.config.apiUrl);
     if (query) {
       for (const [key, value] of Object.entries(query)) {
-        if (value !== void 0) {
+        if (Array.isArray(value)) {
+          for (const item of value) url.searchParams.append(key, String(item));
+        } else if (value !== void 0) {
           url.searchParams.set(key, String(value));
         }
       }
@@ -29262,7 +29266,7 @@ var AuthService = class {
 };
 
 // src/version.ts
-var PLUGIN_VERSION = "1.6.1";
+var PLUGIN_VERSION = "1.7.0";
 
 // src/http/compatibility.ts
 var RELEASE_LINE = /^v?(\d+)\.(\d+)(?:\.|$)/;
@@ -30012,7 +30016,7 @@ async function resolveDefaultEmbeddingConfigId(llm) {
       "No embedding config exists in this organization \u2014 create one in EpicStaff settings (knowledge indexing needs an embedder)."
     );
   }
-  const defaultId = defaults.memory_embedding_config;
+  const defaultId = defaults.embedding_config;
   if (defaultId != null && configs.some((config2) => config2.id === defaultId)) {
     return defaultId;
   }
@@ -30239,6 +30243,7 @@ function credentialEnvName(description) {
 }
 
 // src/flow-source/schema/agents.ts
+var REMOVED_IN_1_7 = "REMOVED in EpicStaff 1.7 \u2014 not sent, delete it";
 var surfacePlaceSchema = external_exports.enum(["all", "flow", "chat"]).describe("Where this default surface applies: everywhere, only in flows, or only in chat.");
 var defaultSurfaceObjectSchema = external_exports.strictObject({
   surface: entityRef("The surface assigned to this agent by default."),
@@ -30258,15 +30263,33 @@ var defaultSurfaceEntrySchema = external_exports.union([
 var agentDefinitionSchema = external_exports.strictObject({
   description: external_exports.string().optional().describe("One-line summary of what this agent is for."),
   instructions: external_exports.string().default("").describe("Boot instructions \u2014 the agent system prompt."),
-  llm_config: entityRef("LLM config the agent thinks with."),
-  fcm_llm_config: entityRef("Separate LLM config used for function calling.").optional(),
+  llm_config: entityRef(
+    "LLM config the agent thinks with. Omit it and set use_default_llm_config: true to use the organization's default agent model instead."
+  ).optional(),
+  use_default_llm_config: external_exports.boolean().optional().describe(
+    "true = use the organization's default agent model (update_default_models), resolved when a run starts; instead of llm_config, not with it."
+  ),
+  /** Removed in EpicStaff 1.7 — parsed loosely so the compiler can warn instead of refusing an older source. */
+  fcm_llm_config: external_exports.unknown().optional().describe(`${REMOVED_IN_1_7} (the function calling model was removed).`),
   max_iter: external_exports.number().int().positive().default(25).describe("Maximum reasoning/tool-call iterations per run."),
   max_rpm: external_exports.number().int().positive().optional().describe("Maximum LLM requests per minute. Unlimited when omitted."),
   max_execution_time: external_exports.number().int().positive().optional().describe("Maximum execution time per run, in seconds. Unlimited when omitted."),
-  cache: external_exports.boolean().default(true).describe("Whether tool-result caching is enabled."),
+  prompt_caching_enabled: external_exports.boolean().optional().describe(
+    "Send prompt-cache markers on Claude models that take them (the backend turns it off for other models). The first call of a prompt costs 25% more on input, repeats within 5 minutes 5\u201310%. Default off."
+  ),
+  /** Removed in EpicStaff 1.7 — parsed loosely so the compiler can warn instead of refusing an older source. */
+  cache: external_exports.unknown().optional().describe(`${REMOVED_IN_1_7} (tool-result caching; see prompt_caching_enabled).`),
   max_retry_limit: external_exports.number().int().nonnegative().default(2).describe("Maximum retries when an LLM call fails."),
   default_surfaces: external_exports.array(defaultSurfaceEntrySchema).default([]).describe("Surfaces assigned to this agent by default, per usage place."),
   metadata: external_exports.record(external_exports.string(), external_exports.unknown()).default({}).describe("Free-form metadata stored with the agent definition.")
+}).superRefine((agent, ctx) => {
+  if (agent.llm_config === void 0 === (agent.use_default_llm_config !== true)) {
+    ctx.addIssue({
+      code: external_exports.ZodIssueCode.custom,
+      path: ["llm_config"],
+      message: "set either llm_config or use_default_llm_config: true (not both, not neither)"
+    });
+  }
 }).describe("One AgentDefinition, keyed by its symbolic name.");
 var agentsSectionSchema = external_exports.record(symbolicNameSchema, agentDefinitionSchema).default({}).describe("Agent definitions, keyed by symbolic name.");
 
@@ -30321,7 +30344,7 @@ var surfaceKnowledgeEntrySchema = external_exports.union([
   "A knowledge grant. Shorthand: a bare reference exposes the collection with its default search config."
 );
 var surfaceBodyShape = {
-  description: external_exports.string().optional().describe("What this surface bundles and why."),
+  description: external_exports.string().optional().describe("A note for readers of this file only: EpicStaff surfaces have no description, so it is not sent."),
   instructions: external_exports.string().default("").describe("Extra instructions injected into the agent when this surface is attached."),
   python_tools: external_exports.array(surfaceToolEntrySchema).default([]).describe("Python tool grants (references into tools.python_code_tools or existing remote tools)."),
   mcp_tools: external_exports.array(surfaceToolEntrySchema).default([]).describe("MCP tool grants (references into tools.mcp_tools or existing remote tools)."),
@@ -30417,7 +30440,10 @@ var subgraphNodeSchema = external_exports.strictObject({
     "The flow embedded by this node. A local name refers to a sibling flow directory (resolved at build time); referencing this flow itself is a circular-reference error."
   ),
   input_map: inputMapField,
-  output_variable_path: outputVariablePathField
+  output_variable_path: outputVariablePathField,
+  separate_session: external_exports.boolean().optional().describe(
+    "true = the embedded flow starts as its own session and this flow carries on at once, without its result (output_variable_path gets nothing). Default false: wait for the result."
+  )
 });
 var webhookTriggerNodeSchema = external_exports.strictObject({
   type: external_exports.literal("webhook-trigger"),
@@ -30458,7 +30484,13 @@ var classificationCategorySchema = external_exports.strictObject({
 var classificationDecisionTableNodeSchema = external_exports.strictObject({
   type: external_exports.literal("classification-decision-table"),
   position: positionField,
-  llm_config: entityRef("LLM config intended to classify the input."),
+  llm_config: entityRef(
+    "LLM config intended to classify the input. Omit it and set use_default_llm_config: true to follow the organization's default decision-table model (update_default_models cdt_llm_config)."
+  ).optional(),
+  use_default_llm_config: external_exports.boolean().optional().describe("true = follow the organization's default decision-table model; instead of llm_config, not with it."),
+  fallback_llm_config: entityRef(
+    "LLM config retried once when a prompt's own config fails with a provider-side error."
+  ).optional(),
   categories: external_exports.array(classificationCategorySchema).min(1).describe(
     "Intended classification categories. CAVEAT: as currently compiled this node does not reliably classify \u2014 routing falls through to the first category. For real branching use a rule-based decision-table. See describe_node_types for the current caveat."
   ),
@@ -30487,6 +30519,9 @@ var knowledgeRetrieverNodeSchema = external_exports.strictObject({
     naive: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Naive search params, e.g. { search_limit, similarity_threshold }."),
     graph: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Graph search params keyed by method, e.g. { basic: { k: 10 } }.")
   }).optional().describe("Optional per-node search parameters, passed through to the backend as-is."),
+  continue_on_search_error: external_exports.boolean().optional().describe(
+    'true = when the search fails, write "Knowledge search is temporarily unavailable\u2026" to output_variable_path and go on; default false: the run fails.'
+  ),
   input_map: inputMapField,
   output_variable_path: outputVariablePathField
 });
@@ -31144,9 +31179,8 @@ function resolveFlow(source) {
   }
   for (const [agentName, agent] of Object.entries(source.agents)) {
     const basePath = `agents.${agentName}`;
-    resolveEntity(agent.llm_config, "llm_configs", `${basePath}.llm_config`);
-    if (agent.fcm_llm_config !== void 0) {
-      resolveEntity(agent.fcm_llm_config, "llm_configs", `${basePath}.fcm_llm_config`);
+    if (agent.llm_config !== void 0) {
+      resolveEntity(agent.llm_config, "llm_configs", `${basePath}.llm_config`);
     }
     agent.default_surfaces.forEach((entry, index) => {
       resolveEntity(entry.surface, "surfaces", `${basePath}.default_surfaces[${index}].surface`);
@@ -31176,7 +31210,10 @@ function resolveFlow(source) {
         break;
       }
       case "classification-decision-table": {
-        resolveEntity(node.llm_config, "llm_configs", `${basePath}.llm_config`);
+        if (node.llm_config !== void 0) resolveEntity(node.llm_config, "llm_configs", `${basePath}.llm_config`);
+        if (node.fallback_llm_config !== void 0) {
+          resolveEntity(node.fallback_llm_config, "llm_configs", `${basePath}.fallback_llm_config`);
+        }
         node.categories.forEach((category, index) => {
           resolveNodeName(category.next_node, `${basePath}.categories[${index}].next_node`);
         });
@@ -31994,6 +32031,7 @@ function toSubgraphComparable(node) {
     subgraph: node.data.id,
     input_map: node.input_map || {},
     output_variable_path: node.output_variable_path || null,
+    separate_session: node.data.separate_session ?? false,
     metadata: toNodeMetadata(node)
   };
 }
@@ -32060,6 +32098,7 @@ function toKnowledgeRetrieverComparable(node) {
     query: data?.query ?? "",
     search_method: data?.search_method ?? null,
     search_configs: data?.search_configs ?? null,
+    continue_on_search_error: data?.continue_on_search_error ?? false,
     metadata: toNodeMetadata(node)
   };
 }
@@ -32110,6 +32149,8 @@ function toCdtComparable(node, allNodes) {
       ...systemOnePromptFields(config2)
     })),
     default_llm_config: tableData?.default_llm_config ?? null,
+    use_default_llm_config: tableData?.use_default_llm_config ?? false,
+    fallback_llm_config: tableData?.fallback_llm_config ?? null,
     // Divergence: the frontend compares these uuids raw (its two states share uuids). A pushed
     // state keeps compiler uuids against remote-<type>-<id> ones, so resolve them like next_node_id —
     // compared raw, every table with a default or error route was rewritten on each push.
@@ -33036,7 +33077,6 @@ function buildSurfacePlans(source, registry2) {
   return Object.entries(source.surfaces).map(
     ([name, surface]) => upsertPlan("surfaces", name, "surface", surface, {
       name,
-      ...surface.description !== void 0 ? { description: surface.description } : {},
       instructions: surface.instructions,
       owner_agent: surface.owner_agent !== void 0 ? registry2.ref("agents", surface.owner_agent) : null,
       python_tools: surface.python_tools.map((entry) => ({
@@ -33064,15 +33104,25 @@ function buildSurfacePlans(source, registry2) {
     })
   );
 }
-function buildAgentPlans(source, registry2) {
-  return Object.entries(source.agents).map(
-    ([name, agent]) => upsertPlan("agents", name, "agent_definition", agent, {
+function buildAgentPlans(source, registry2, diagnostics) {
+  return Object.entries(source.agents).map(([name, agent]) => {
+    for (const removed of ["cache", "fcm_llm_config"]) {
+      if (agent[removed] !== void 0) {
+        diagnostics.push(
+          makeWarning(
+            `agents.${name}.${removed}`,
+            `EpicStaff 1.7 removed \`${removed}\` \u2014 it is NOT sent; delete it from the source` + (removed === "cache" ? " (prompt_caching_enabled is a different, Claude-only setting)." : ".")
+          )
+        );
+      }
+    }
+    return upsertPlan("agents", name, "agent_definition", agent, {
       name,
       // The backend takes instructions as a list of named documents; flow source holds one text.
       instruction_list: toInstructionList(agent.instructions),
       ...agent.description !== void 0 ? { description: agent.description } : {},
-      llm_config: registry2.ref("llm_configs", agent.llm_config),
-      ...agent.fcm_llm_config !== void 0 ? { fcm_llm_config: registry2.ref("llm_configs", agent.fcm_llm_config) } : {},
+      // The backend refuses both together; a non-null llm_config turns the default off.
+      ...agent.llm_config !== void 0 ? { llm_config: registry2.ref("llm_configs", agent.llm_config) } : { use_default_llm_config: true },
       default_surfaces: agent.default_surfaces.map((entry) => ({
         surface: registry2.ref("surfaces", entry.surface),
         place: entry.place
@@ -33081,10 +33131,10 @@ function buildAgentPlans(source, registry2) {
       max_iter: agent.max_iter,
       ...agent.max_rpm !== void 0 ? { max_rpm: agent.max_rpm } : {},
       ...agent.max_execution_time !== void 0 ? { max_execution_time: agent.max_execution_time } : {},
-      cache: agent.cache,
+      ...agent.prompt_caching_enabled !== void 0 ? { prompt_caching_enabled: agent.prompt_caching_enabled } : {},
       max_retry_limit: agent.max_retry_limit
-    })
-  );
+    });
+  });
 }
 function mapInlineSurface(surface, basePath, registry2, diagnostics) {
   surface.storage.forEach((item, index) => {
@@ -33276,7 +33326,10 @@ Expected output: ${node.expected_output}` : node.task;
           type: "subgraph",
           // {$ref: "flows.…"} in a numeric position — no EntityPlan exists for
           // flows; the pusher resolves flow names directly (see module doc).
-          data: { id: registry2.ref("flows", node.graph) }
+          data: {
+            id: registry2.ref("flows", node.graph),
+            separate_session: node.separate_session ?? false
+          }
         });
         break;
       case "webhook-trigger":
@@ -33396,7 +33449,9 @@ Expected output: ${node.expected_output}` : node.task;
                 next_node: uuidOf(category.next_node)
               })),
               prompts: {},
-              default_llm_config: registry2.ref("llm_configs", node.llm_config),
+              default_llm_config: node.llm_config !== void 0 ? registry2.ref("llm_configs", node.llm_config) : null,
+              use_default_llm_config: node.llm_config === void 0,
+              fallback_llm_config: node.fallback_llm_config !== void 0 ? registry2.ref("llm_configs", node.fallback_llm_config) : null,
               default_next_node: node.default_next_node !== void 0 ? uuidOf(node.default_next_node) : null,
               next_error_node: null
             }
@@ -33443,7 +33498,8 @@ Expected output: ${node.expected_output}` : node.task;
                   search_method: searchMethod ?? "basic"
                 }
               } : {}
-            } : null
+            } : null,
+            continue_on_search_error: node.continue_on_search_error ?? false
           }
         });
         break;
@@ -33537,7 +33593,7 @@ async function emitFlow(source, flowDir) {
   const mcpToolPlans = buildMcpToolPlans(source, diagnostics);
   const knowledgePlans = buildKnowledgePlans(source, flowDir, registry2);
   const surfacePlans = buildSurfacePlans(source, registry2);
-  const agentPlans = buildAgentPlans(source, registry2);
+  const agentPlans = buildAgentPlans(source, registry2, diagnostics);
   const { nodes, edges, layoutConnections } = await buildGraph(
     source,
     flowDir,
@@ -33695,6 +33751,7 @@ function validateFlow(source, resolved) {
   validateOwnerAgentAttachments(source, diagnostics);
   validateTopology(source, diagnostics);
   validateKnowledgeRetrieverNodes(source, diagnostics);
+  validateClassificationModels(source, diagnostics);
   validateKeyValueNodes(source, diagnostics);
   validateTemplates(source, diagnostics);
   validateUnusedEntities(source, resolved, diagnostics);
@@ -33722,6 +33779,19 @@ Expected output: ${node.expected_output}` : node.task
   }
 }
 var QUERY_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+function validateClassificationModels(source, diagnostics) {
+  for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
+    if (node.type !== "classification-decision-table") continue;
+    if (node.llm_config === void 0 === (node.use_default_llm_config !== true)) {
+      diagnostics.push(
+        makeError(
+          `flow.nodes.${nodeName}.llm_config`,
+          "set either llm_config or use_default_llm_config: true (not both, not neither)"
+        )
+      );
+    }
+  }
+}
 function validateKnowledgeRetrieverNodes(source, diagnostics) {
   for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
     if (node.type !== "knowledge-retriever") continue;
@@ -34279,7 +34349,7 @@ async function fetchReferencedEntityNames(deps, dto) {
     }
   }
   const needsLlmConfigs = dto.classification_decision_table_node_list.some(
-    (node) => node.default_llm_config != null
+    (node) => node.default_llm_config != null || node.fallback_llm_config != null
   );
   const needsPythonTools = inlineSurfaces.some((surface) => (surface.python_tools ?? []).length > 0);
   const needsMcpTools = inlineSurfaces.some((surface) => (surface.mcp_tools ?? []).length > 0);
@@ -34628,7 +34698,8 @@ function buildNodeBody(collected, registry2, names, warnings) {
         position,
         graph: existingRef(subgraphName),
         ...inputMapField2(entry.dto.input_map, atPath, warnings),
-        ...outputVariablePathField2(entry.dto.output_variable_path)
+        ...outputVariablePathField2(entry.dto.output_variable_path),
+        ...entry.dto.separate_session ? { separate_session: true } : {}
       };
     }
     case "webhook-trigger": {
@@ -34703,6 +34774,7 @@ function buildKnowledgeRetrieverBody(dto, name, position, names, warnings) {
     query,
     ...dto.rag_type === "graph" && searchMethod != null ? { search_method: searchMethod } : {},
     ...Object.keys(searchConfigs).length > 0 ? { search_configs: searchConfigs } : {},
+    ...dto.continue_on_search_error ? { continue_on_search_error: true } : {},
     ...inputMapField2(dto.input_map, atPath, warnings),
     ...outputVariablePathField2(dto.output_variable_path)
   };
@@ -34770,15 +34842,24 @@ function buildDecisionTableBody(dto, name, position, registry2, warnings) {
 }
 function buildClassificationBody(dto, name, position, registry2, names, warnings) {
   const atPath = `flow.nodes.${name}`;
-  let llmRef;
-  if (dto.default_llm_config == null) {
+  let model;
+  if (dto.use_default_llm_config) {
+    model = { use_default_llm_config: true };
+  } else if (dto.default_llm_config == null) {
     warnings.push(
-      `${atPath}.llm_config: the remote node has no default LLM config \u2014 replace the 'UNASSIGNED' placeholder before pushing`
+      `${atPath}.llm_config: the remote node has no default LLM config \u2014 replace the 'UNASSIGNED' placeholder (or use use_default_llm_config: true) before pushing`
     );
-    llmRef = existingRef("UNASSIGNED");
+    model = { llm_config: existingRef("UNASSIGNED") };
   } else {
-    llmRef = existingRef(
-      names.llmConfigs.get(dto.default_llm_config) ?? missingName(`llm config #${dto.default_llm_config}`, atPath, warnings)
+    model = {
+      llm_config: existingRef(
+        names.llmConfigs.get(dto.default_llm_config) ?? missingName(`llm config #${dto.default_llm_config}`, atPath, warnings)
+      )
+    };
+  }
+  if (dto.fallback_llm_config != null) {
+    model.fallback_llm_config = existingRef(
+      names.llmConfigs.get(dto.fallback_llm_config) ?? missingName(`llm config #${dto.fallback_llm_config}`, atPath, warnings)
     );
   }
   const lossyParts = [
@@ -34814,7 +34895,7 @@ function buildClassificationBody(dto, name, position, registry2, names, warnings
   return {
     type: "classification-decision-table",
     position,
-    llm_config: llmRef,
+    ...model,
     categories,
     ...defaultTarget !== void 0 ? { default_next_node: defaultTarget } : {}
   };
@@ -35032,6 +35113,8 @@ function buildCdtNodePayload(node, graphId, allNodes, idMap, edges) {
     ...storageGrantsToPayload(node.postStorageGrants, "post_"),
     prompt_configs: promptConfigs,
     default_llm_config: tableData?.default_llm_config ?? null,
+    use_default_llm_config: tableData?.use_default_llm_config ?? false,
+    fallback_llm_config: tableData?.fallback_llm_config ?? null,
     ...defaultRef.backendId != null ? { default_next_node_id: defaultRef.backendId } : {},
     ...defaultRef.tempId != null ? { default_next_node_temp_id: defaultRef.tempId } : {},
     ...errorRef.backendId != null ? { next_error_node_id: errorRef.backendId } : {},
@@ -35203,6 +35286,7 @@ function buildBulkSavePayload(options) {
       subgraph: node.data.id,
       input_map: node.input_map || {},
       output_variable_path: node.output_variable_path || null,
+      separate_session: node.data.separate_session ?? false,
       metadata: toNodeMetadata(node)
     })),
     webhook_trigger_node_list: nodeItems(nodeDiff.webhookNodes, (node) => ({
@@ -35258,6 +35342,7 @@ function buildBulkSavePayload(options) {
       query: node.data?.query ?? "",
       search_method: node.data?.search_method ?? null,
       search_configs: node.data?.search_configs ?? null,
+      continue_on_search_error: node.data?.continue_on_search_error ?? false,
       metadata: toNodeMetadata(node)
     })),
     key_value_node_list: nodeItems(nodeDiff.keyValueNodes, (node) => ({
@@ -35410,6 +35495,8 @@ function toCdtTableState(dto, uuidOf) {
     })),
     prompts,
     default_llm_config: dto.default_llm_config,
+    use_default_llm_config: dto.use_default_llm_config ?? false,
+    fallback_llm_config: dto.fallback_llm_config ?? null,
     default_next_node: uuidOf(dto.default_next_node_id),
     next_error_node: uuidOf(dto.next_error_node_id),
     pre_computation: {
@@ -35534,7 +35621,7 @@ function buildRemoteState(dto) {
       (node) => ({
         ...baseNode("subgraph", node),
         type: "subgraph",
-        data: { id: node.subgraph }
+        data: { id: node.subgraph, separate_session: node.separate_session ?? false }
       })
     ),
     ...(dto.webhook_trigger_node_list ?? []).map(
@@ -35618,7 +35705,8 @@ function buildRemoteState(dto) {
           // search_method is write-only on the backend; the read-back search_configs
           // carries the effective graph method, so recover it from there.
           search_method: node.search_method ?? node.search_configs?.graph?.search_method ?? null,
-          search_configs: node.search_configs ?? null
+          search_configs: node.search_configs ?? null,
+          continue_on_search_error: node.continue_on_search_error ?? false
         }
       })
     ),
@@ -35794,29 +35882,64 @@ var SecretsApi = class {
    * echo the submitted `value`, which must never reach logs or the MCP client.
    */
   async create(name, value) {
-    try {
-      return await withUserSession(
+    return withoutValueInErrors(
+      `Creating secret "${name}"`,
+      () => withUserSession(
         this.session,
         (bearerToken) => this.client.post("secrets/", { bearerToken, body: { name, value } })
-      );
-    } catch (error2) {
-      if (error2 instanceof ApiError) {
-        const reasons = (error2.validationErrors ?? []).filter((issue2) => issue2.field !== "value").map((issue2) => `${issue2.field}: ${issue2.reason}`);
-        const valueRejected = (error2.validationErrors ?? []).some((issue2) => issue2.field === "value");
-        throw new ApiError(
-          error2.status,
-          error2.url,
-          `Creating secret "${name}" failed with HTTP ${error2.status}` + (reasons.length > 0 ? ` \u2014 ${reasons.join("; ")}` : "") + (valueRejected ? " \u2014 the secret value was rejected (value not shown)" : "")
-        );
-      }
-      throw error2;
-    }
+      )
+    );
+  }
+  /**
+   * Replace a secret's value in place (EpicStaff 1.7): id and name stay, so everything bound to the secret uses
+   * the new value from its next run. Errors never carry the value (see create).
+   */
+  async updateValue(id, name, value) {
+    return withoutValueInErrors(
+      `Changing the value of secret "${name}"`,
+      () => withUserSession(
+        this.session,
+        (bearerToken) => this.client.put(`secrets/${id}/value/`, { bearerToken, body: { value } })
+      )
+    );
   }
   /** Move a secret to the recycle bin (`deleteSecret`). Configs and code that read it lose access. */
   async delete(id) {
     await withUserSession(this.session, (bearerToken) => this.client.delete(`secrets/${id}/`, { bearerToken }));
   }
 };
+async function withoutValueInErrors(action, call) {
+  try {
+    return await call();
+  } catch (error2) {
+    if (error2 instanceof ApiError) {
+      const reasons = (error2.validationErrors ?? []).filter((issue2) => issue2.field !== "value").map((issue2) => issue2.field ? `${issue2.field}: ${issue2.reason}` : issue2.reason);
+      const valueRejected = (error2.validationErrors ?? []).some((issue2) => issue2.field === "value");
+      throw new ApiError(
+        error2.status,
+        error2.url,
+        `${action} failed with HTTP ${error2.status}` + (reasons.length > 0 ? ` \u2014 ${reasons.join("; ")}` : "") + (valueRejected ? " \u2014 the secret value was rejected (value not shown)" : "")
+      );
+    }
+    throw error2;
+  }
+}
+
+// src/models/tool-connections.ts
+function keepToolConnections(desired, current) {
+  const unused = current.filter((connection) => connection.id != null);
+  return desired.map((entry) => {
+    if (entry.id != null) return entry;
+    const index = unused.findIndex((connection) => connection.python_tool === entry.python_tool);
+    if (index < 0) return entry;
+    const [match] = unused.splice(index, 1);
+    const kept = { python_tool: entry.python_tool, id: match.id };
+    if (match.name !== void 0) kept.name = match.name;
+    if (match.description !== void 0) kept.description = match.description;
+    if (match.settings !== void 0) kept.settings = match.settings;
+    return { ...kept, ...entry, id: match.id };
+  });
+}
 
 // src/pusher/entities.ts
 import { readFileSync as readFileSync3 } from "node:fs";
@@ -35842,7 +35965,7 @@ async function ensureSecretFromEnv(secrets, name, envName) {
   if (existing) {
     if (existing.tail !== secretTail(value)) {
       throw new Error(
-        `Org secret "${name}" already exists but holds a different value than ${envName}. EpicStaff secrets are immutable \u2014 delete "${name}" (delete_secret) and try again, or restore the previous value of ${envName}.`
+        `Org secret "${name}" already exists but holds a different value than ${envName}. If ${envName} was rotated, replace the secret's value in place with update_secret(secret: "${name}", value_env: "${envName}") \u2014 everything using it then gets the new value \u2014 and try again; otherwise restore the previous value of ${envName}.`
       );
     }
     return { backendId: existing.id, created: false };
@@ -36163,9 +36286,15 @@ var EntityPusher = class {
       case "mcp_tool":
         await this.tools.updateMcpTool(backendId, payload);
         return backendId;
-      case "surface":
+      case "surface": {
+        const tools = payload["python_tools"];
+        if (tools) {
+          const current = await this.surfaces.get(backendId);
+          payload = { ...payload, python_tools: keepToolConnections(tools, current.python_tools) };
+        }
         await this.surfaces.update(backendId, payload);
         return backendId;
+      }
       case "agent_definition":
         await this.agentDefinitions.update(backendId, payload);
         return backendId;
@@ -36672,6 +36801,9 @@ function inheritUnrepresentableFields(desired, remote) {
       node.postStorageGrants ??= previous.postStorageGrants;
     } else if (node.type === "agent" && previous.type === "agent") {
       inheritAgentTaskIds(node.data.tasks ?? [], previous.data.tasks ?? []);
+      inheritToolConnections(node.data.inline_surface, previous.data.inline_surface);
+    } else if (node.type === "task" && previous.type === "task") {
+      inheritToolConnections(node.data.inline_surface, previous.data.inline_surface);
     } else if (node.type === "note" && previous.type === "note") {
       previous.node_name = node.node_name;
       node.size = previous.size;
@@ -36686,6 +36818,9 @@ function inheritPythonCodeSettings(code, previous) {
   code.secret_ids ??= previous.secret_ids;
   if (code.venv_id === void 0 && previous.venv_id !== void 0) code.venv_id = previous.venv_id;
   code.execution_timeout ??= previous.execution_timeout;
+}
+function inheritToolConnections(surface, previous) {
+  if (surface && previous) surface.python_tools = keepToolConnections(surface.python_tools, previous.python_tools ?? []);
 }
 function inheritAgentTaskIds(tasks, previousTasks) {
   tasks.forEach((task, index) => {
@@ -37802,13 +37937,15 @@ var NODE_REFERENCE = {
   subgraph: {
     summary: "Embeds another flow as a node.",
     whenToUse: "Reusing a whole flow as a step. Referencing the flow itself is a circular-reference error.",
-    caveats: []
+    caveats: [
+      "separate_session: true starts the embedded flow as its own session and goes on at once \u2014 fire-and-forget; its result never reaches output_variable_path. Default: wait for the result."
+    ]
   },
   "webhook-trigger": {
     summary: "Starts the flow on an incoming webhook; its payload seeds flow state.",
     whenToUse: "Event-driven flows started by an external HTTP call. The trigger is the interface.",
     caveats: [
-      "The node is pushed without a webhook trigger (path / provider); attach one in the EpicStaff UI \u2014 a repush keeps the attached trigger."
+      "The node is pushed without a webhook trigger; attach one in the EpicStaff UI \u2014 a repush keeps the attached trigger. Its URL is built from the server's public base URL (no ngrok since EpicStaff 1.7); an offline trigger answers 404."
     ]
   },
   "telegram-trigger": {
@@ -37816,7 +37953,7 @@ var NODE_REFERENCE = {
     whenToUse: "Telegram-bot-driven flows. Supply the bot token via env, never in flow source.",
     caveats: [
       'bot_token_env is stored as the org Secret "es-mcp:<ENV>" on push, which needs a user session (EPICSTAFF_USERNAME / EPICSTAFF_PASSWORD) \u2014 EpicStaff does not let API keys manage secrets.',
-      "The node is pushed without a webhook trigger; attach one (ngrok provider) in the EpicStaff UI so Telegram can reach it."
+      "The node is pushed without a webhook trigger; attach one in the EpicStaff UI so Telegram can reach it \u2014 the server needs a public https address."
     ]
   },
   "schedule-trigger": {
@@ -37836,6 +37973,7 @@ var NODE_REFERENCE = {
     summary: "Intended LLM-based classification routing (see caveat \u2014 currently unreliable).",
     whenToUse: "Avoid for now \u2014 use a rule-based decision-table for branching that must actually work.",
     caveats: [
+      "Its model: llm_config, or use_default_llm_config: true for the organization default (cdt_llm_config); fallback_llm_config is retried once when a provider call fails.",
       "Does NOT reliably classify: as currently compiled it routes to the FIRST category regardless of input (no LLM classification call is made). Live-verified 2026-07. Use a rule-based decision-table instead until the backend/emit wires a real classification prompt."
     ]
   },
@@ -37851,6 +37989,7 @@ var NODE_REFERENCE = {
       "The query is a template: {name} placeholders are filled from the node's input_map keys; an empty resulting query fails the run.",
       "The collection must have an indexed RAG of the chosen type before the flow runs \u2014 push_flow picks the RAG, wait_for_collections waits for indexing. For an {existing: \u2026} collection set rag: naive | graph.",
       'No matches is not an error: the output is the text "No relevant results were found in the knowledge collection."',
+      'A failed search fails the run unless continue_on_search_error: true \u2014 then the output is "Knowledge search is temporarily unavailable, so no results were retrieved." and the flow goes on.',
       "search_method without graph search_configs cannot be read back from EpicStaff (write-only field), so such a node is re-sent (unchanged) on every push."
     ]
   },
@@ -38024,7 +38163,6 @@ function registerReferenceTools(server, context) {
       return list.map((surface) => ({
         id: surface.id,
         name: surface.name,
-        description: surface.description,
         owner_agent: surface.owner_agent,
         python_tools: surface.python_tools.length,
         mcp_tools: surface.mcp_tools.length,
@@ -38809,7 +38947,6 @@ var surfaceKnowledgeEntrySchema2 = external_exports.strictObject({
   graph_local_search_config: external_exports.record(external_exports.string(), external_exports.unknown()).optional()
 });
 var surfaceBodyShape2 = {
-  description: external_exports.string().optional().describe("What this surface bundles and why."),
   instructions: external_exports.string().optional().describe("Extra instructions injected into an agent when this surface is attached."),
   owner_agent: idOrName.nullable().optional().describe(
     "Owning agent (id or name). Set \u21D2 agent-specific (only that agent may attach it). null/omitted \u21D2 shared."
@@ -38817,7 +38954,6 @@ var surfaceBodyShape2 = {
   group: idOrName.nullable().optional().describe(
     'Agent group (list_labels scope "agent"): id or name; null = ungrouped. Shared surfaces only \u2014 setting owner_agent ungroups the surface.'
   ),
-  allow_creation: external_exports.boolean().optional().describe("Whether the agent may create new files in this surface."),
   python_tools: external_exports.array(surfaceToolEntrySchema2).optional().describe("Python tool grants."),
   mcp_tools: external_exports.array(surfaceToolEntrySchema2).optional().describe("MCP tool grants."),
   storage_items: external_exports.array(surfaceStorageItemSchema2).optional().describe("Per-file storage permissions."),
@@ -38825,6 +38961,12 @@ var surfaceBodyShape2 = {
 };
 var fallbackLlmConfigSchema = idOrName.nullable().optional().describe(
   "LLM config used instead of llm_config when it fails with a transient error: id or name; null = none. Must differ from llm_config (the backend refuses the same config with 400)."
+);
+var useDefaultLlmConfigSchema = external_exports.boolean().optional().describe(
+  "true = run with the organization's default agent model (update_default_models), resolved when a run starts; clears llm_config. Not together with llm_config."
+);
+var promptCachingSchema = external_exports.boolean().optional().describe(
+  "Prompt-cache markers on Claude models that take them (the backend turns it off for other models): the first call of a prompt costs 25% more on input, repeats within 5 minutes 5\u201310%."
 );
 var agentGroupSchema = idOrName.nullable().optional().describe('Agent group (list_labels scope "agent"): id or name; null = ungrouped.');
 var ragInputSchema = external_exports.strictObject({
@@ -38878,9 +39020,7 @@ function registerCatalogTools(server, context) {
   const resolveGroup = async (ref) => ref === null ? null : resolveNamedRef(ref, "Agent group", () => labels.list("agent"), (label) => label.id, (label) => label.full_path);
   async function buildSurfaceRequest(name, body) {
     const request = { name };
-    if (body.description !== void 0) request.description = body.description;
     if (body.instructions !== void 0) request.instructions = body.instructions;
-    if (body.allow_creation !== void 0) request.allow_creation = body.allow_creation;
     if (body.owner_agent !== void 0) {
       request.owner_agent = body.owner_agent === null ? null : await resolveAgent(body.owner_agent);
     }
@@ -38960,6 +39100,7 @@ function registerCatalogTools(server, context) {
       const current = await surfaces.get(surfaceId);
       const merged = mergeSurfaceBody(current, name, body);
       const request = await buildSurfaceRequest(merged.name, merged.body);
+      if (request.python_tools) request.python_tools = keepToolConnections(request.python_tools, current.python_tools);
       const updated = await surfaces.update(surfaceId, request);
       return { surface: updated };
     })
@@ -39010,9 +39151,11 @@ function registerCatalogTools(server, context) {
         name: external_exports.string().min(1).describe("Org-unique agent name; the handle flows reference via existing:."),
         instructions: external_exports.string().describe("Boot instructions \u2014 the agent system prompt. Stored as the agent's single instruction document."),
         description: external_exports.string().optional().describe("One-line summary of what this agent is for."),
-        llm_config: idOrName.describe("LLM config the agent thinks with: backend id or exact name (list_llm_configs)."),
+        llm_config: idOrName.optional().describe(
+          "LLM config the agent thinks with: backend id or exact name (list_llm_configs). Omit it to use the organization's default agent model."
+        ),
+        use_default_llm_config: useDefaultLlmConfigSchema,
         fallback_llm_config: fallbackLlmConfigSchema,
-        fcm_llm_config: idOrName.optional().describe("Separate LLM config for function calling: id or name."),
         default_surfaces: external_exports.array(
           external_exports.strictObject({
             surface: idOrName.describe("Surface to attach by default: id or exact name."),
@@ -39022,7 +39165,7 @@ function registerCatalogTools(server, context) {
         max_iter: external_exports.number().int().positive().optional().describe("Max reasoning/tool-call iterations per run."),
         max_rpm: external_exports.number().int().positive().optional().describe("Max LLM requests per minute (unlimited when omitted)."),
         max_execution_time: external_exports.number().int().positive().optional().describe("Max execution time per run (seconds)."),
-        cache: external_exports.boolean().optional().describe("Whether tool-result caching is enabled."),
+        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: external_exports.number().int().nonnegative().optional().describe("Max retries when an LLM call fails."),
         default_temperature: external_exports.number().optional().describe("Default sampling temperature."),
         metadata: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Free-form metadata stored with the agent."),
@@ -39056,9 +39199,9 @@ function registerCatalogTools(server, context) {
           "New boot instructions. REPLACES the whole instruction list with this one document (documents added in the editor are dropped); omit to keep the current instructions."
         ),
         description: external_exports.string().optional(),
-        llm_config: idOrName.optional(),
+        llm_config: idOrName.optional().describe("A new own LLM config (turns use_default_llm_config off)."),
+        use_default_llm_config: useDefaultLlmConfigSchema,
         fallback_llm_config: fallbackLlmConfigSchema,
-        fcm_llm_config: idOrName.optional(),
         default_surfaces: external_exports.array(
           external_exports.strictObject({
             surface: idOrName,
@@ -39068,7 +39211,7 @@ function registerCatalogTools(server, context) {
         max_iter: external_exports.number().int().positive().optional(),
         max_rpm: external_exports.number().int().positive().optional(),
         max_execution_time: external_exports.number().int().positive().optional(),
-        cache: external_exports.boolean().optional(),
+        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: external_exports.number().int().nonnegative().optional(),
         default_temperature: external_exports.number().optional(),
         metadata: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
@@ -39256,14 +39399,13 @@ async function resolveDefaultSurfaces(entries, resolveSurface) {
 async function buildAgentRequest(name, body, resolvers) {
   const request = {
     name,
-    instruction_list: toInstructionList(body.instructions),
-    llm_config: await resolvers.resolveLlmConfig(body.llm_config)
+    instruction_list: toInstructionList(body.instructions)
   };
+  if (body.llm_config !== void 0) request.llm_config = await resolvers.resolveLlmConfig(body.llm_config);
   if (body.description !== void 0) request.description = body.description;
   if (body.fallback_llm_config !== void 0) {
     request.fallback_llm_config = body.fallback_llm_config === null ? null : await resolvers.resolveLlmConfig(body.fallback_llm_config);
   }
-  if (body.fcm_llm_config !== void 0) request.fcm_llm_config = await resolvers.resolveLlmConfig(body.fcm_llm_config);
   if (body.default_surfaces !== void 0) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
@@ -39280,7 +39422,6 @@ async function buildAgentPatch(body, resolvers) {
   if (body.fallback_llm_config !== void 0) {
     request.fallback_llm_config = body.fallback_llm_config === null ? null : await resolvers.resolveLlmConfig(body.fallback_llm_config);
   }
-  if (body.fcm_llm_config !== void 0) request.fcm_llm_config = await resolvers.resolveLlmConfig(body.fcm_llm_config);
   if (body.default_surfaces !== void 0) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
@@ -39292,16 +39433,15 @@ function assignAgentKnobs(request, body) {
   if (body.max_iter !== void 0) request.max_iter = body.max_iter;
   if (body.max_rpm !== void 0) request.max_rpm = body.max_rpm;
   if (body.max_execution_time !== void 0) request.max_execution_time = body.max_execution_time;
-  if (body.cache !== void 0) request.cache = body.cache;
+  if (body.use_default_llm_config !== void 0) request.use_default_llm_config = body.use_default_llm_config;
+  if (body.prompt_caching_enabled !== void 0) request.prompt_caching_enabled = body.prompt_caching_enabled;
   if (body.max_retry_limit !== void 0) request.max_retry_limit = body.max_retry_limit;
   if (body.default_temperature !== void 0) request.default_temperature = body.default_temperature;
   if (body.metadata !== void 0) request.metadata = body.metadata;
 }
 function mergeSurfaceBody(current, newName, body) {
   const merged = {
-    description: body.description ?? current.description,
     instructions: body.instructions ?? current.instructions,
-    allow_creation: body.allow_creation ?? current.allow_creation,
     owner_agent: body.owner_agent !== void 0 ? body.owner_agent : current.owner_agent,
     // Not carried over: an omitted group stays as stored, and the backend ungroups a surface that gains an owner.
     group: body.group,
@@ -39866,9 +40006,12 @@ var QuickstartApi = class {
   async create(request) {
     return this.client.post("quickstart/", { body: request });
   }
-  /** Point the org's default models at the most recent quickstart's configs. */
-  async apply() {
-    return this.client.post("quickstart/apply/", { body: {} });
+  /**
+   * Point the org's default models at the most recent quickstart's configs. EpicStaff 1.7: only the empty
+   * defaults unless `overwrite` (QuickstartApplyRequest).
+   */
+  async apply(overwrite) {
+    return this.client.post("quickstart/apply/", { body: { overwrite } });
   }
 };
 
@@ -40151,7 +40294,7 @@ var llmConfigFieldsShape = {
   extra_headers: external_exports.record(external_exports.string(), external_exports.string()).optional().describe("Extra HTTP headers sent to the provider."),
   is_visible: external_exports.boolean().optional().describe("Whether the config is offered in pickers.")
 };
-var DEFAULT_MODEL_LLM_SLOTS = ["agent_llm_config", "agent_fcm_llm_config", "project_manager_llm_config", "memory_llm_config"];
+var DEFAULT_MODEL_LLM_SLOTS = ["agent_llm_config", "flow_assistant_llm_config", "cdt_llm_config"];
 function registerConfigTools(server, context) {
   const llm = new LlmApi(context.client);
   const quickstart = new QuickstartApi(context.client);
@@ -40287,7 +40430,7 @@ function registerConfigTools(server, context) {
       await context.org.requireActiveOrg();
       const [configs, defaults] = await Promise.all([llm.listEmbeddingConfigs(), llm.getDefaultModels()]);
       const result = {
-        default: defaults.memory_embedding_config,
+        default: defaults.embedding_config,
         configs: configs.map((config2) => ({
           id: config2.id,
           custom_name: config2.custom_name,
@@ -40314,7 +40457,7 @@ function registerConfigTools(server, context) {
     "create_embedding_config",
     {
       title: "Create an embedding config",
-      description: "Create an org embedding config (an embedding model + the provider key) for knowledge collections to index with. Names are org-unique. Make it the org default with update_default_models(memory_embedding_config).",
+      description: "Create an org embedding config (an embedding model + the provider key) for knowledge collections to index with. Names are org-unique. Make it the org default with update_default_models(embedding_config).",
       inputSchema: {
         name: external_exports.string().min(1).describe("Org-unique config name."),
         model: idOrName.describe("Embedding model: backend id or exact name (list_embedding_configs include_models)."),
@@ -40431,7 +40574,7 @@ function registerConfigTools(server, context) {
       return {
         default_models: {
           ...Object.fromEntries(DEFAULT_MODEL_LLM_SLOTS.map((slot) => [slot, named(defaults[slot], configName)])),
-          memory_embedding_config: named(defaults.memory_embedding_config, nameMap(embeddingConfigs)),
+          embedding_config: named(defaults.embedding_config, nameMap(embeddingConfigs)),
           voice_llm_config: named(defaults.voice_llm_config, nameMap(legacyVoiceConfigs)),
           transcription_llm_config: named(defaults.transcription_llm_config, nameMap(legacyTranscriptionConfigs))
         },
@@ -40449,13 +40592,12 @@ function registerConfigTools(server, context) {
     "update_default_models",
     {
       title: "Set the org default models",
-      description: "Set the active organization's default models (needs LLM-config update permission). Each slot takes an LLM config (memory_embedding_config: an embedding config) by id or name, or null to unset it; slots you omit keep their value. voice_llm_config / transcription_llm_config are legacy slots: they take a legacy realtime / transcription config (list_voice_configs include_legacy) \u2014 a voice agent talks through its own voice config (set_agent_voice), not through these.",
+      description: "Set the active organization's default model per role (needs LLM-config update permission). Each slot takes an LLM config (embedding_config: an embedding config) by id or name, or null to unset it; slots you omit keep their value. voice_llm_config / transcription_llm_config are legacy slots: they take a legacy realtime / transcription config (list_voice_configs include_legacy) \u2014 a voice agent talks through its own voice config (set_agent_voice), not through these.",
       inputSchema: {
-        agent_llm_config: idOrName.nullable().optional().describe("Default LLM of agents."),
-        agent_fcm_llm_config: idOrName.nullable().optional().describe("Default function-calling LLM of agents."),
-        project_manager_llm_config: idOrName.nullable().optional(),
-        memory_llm_config: idOrName.nullable().optional(),
-        memory_embedding_config: idOrName.nullable().optional().describe("Default embedder \u2014 knowledge collections index with it when they name none."),
+        agent_llm_config: idOrName.nullable().optional().describe("Default LLM of agents \u2014 agents with use_default_llm_config run on it."),
+        flow_assistant_llm_config: idOrName.nullable().optional().describe("LLM the Flow Assistant explains flows with."),
+        cdt_llm_config: idOrName.nullable().optional().describe("LLM new classification decision-table nodes start with (and those set to use the default)."),
+        embedding_config: idOrName.nullable().optional().describe("Default embedder \u2014 knowledge collections index with it when they name none."),
         voice_llm_config: idOrName.nullable().optional().describe("Legacy default voice config: a legacy realtime config by id or name (list_voice_configs include_legacy)."),
         transcription_llm_config: idOrName.nullable().optional().describe("Legacy default transcription config: id or name (list_voice_configs include_legacy).")
       }
@@ -40468,8 +40610,8 @@ function registerConfigTools(server, context) {
         const ref = slots[slot];
         if (ref !== void 0) request[slot] = ref === null ? null : await resolveLlmConfig(ref);
       }
-      if (slots.memory_embedding_config !== void 0) {
-        request.memory_embedding_config = slots.memory_embedding_config === null ? null : await resolveEmbeddingConfig(slots.memory_embedding_config);
+      if (slots.embedding_config !== void 0) {
+        request.embedding_config = slots.embedding_config === null ? null : await resolveEmbeddingConfig(slots.embedding_config);
       }
       if (slots.voice_llm_config !== void 0) {
         request.voice_llm_config = slots.voice_llm_config === null ? null : await resolveLegacyVoiceConfig(slots.voice_llm_config);
@@ -40485,21 +40627,22 @@ function registerConfigTools(server, context) {
     "run_quickstart",
     {
       title: "Provider quickstart",
-      description: "One-step setup for a provider: from one API key, EpicStaff creates a ready LLM config and embedding config for that provider (for openai / gemini also a voice config of the same name \u2014 list_voice_configs); apply_defaults makes them the org default models. supported providers: get_settings \u2192 quickstart. The key comes from api_key_env (env var of the MCP server) or api_key_secret \u2014 never inline.",
+      description: "One-step setup for a provider: from one API key, EpicStaff creates a ready LLM config and embedding config for that provider (for openai / gemini also a voice config of the same name \u2014 list_voice_configs); apply_defaults makes them the org default models where none is set (overwrite_defaults: everywhere). supported providers: get_settings \u2192 quickstart. The key comes from api_key_env (env var of the MCP server) or api_key_secret \u2014 never inline.",
       inputSchema: {
         provider: external_exports.string().min(1).describe('Provider name, e.g. "openai" (get_settings \u2192 quickstart.supported_providers).'),
         api_key_env: apiKeyEnvSchema.optional(),
         api_key_secret: apiKeySecretSchema.optional(),
-        apply_defaults: external_exports.boolean().default(false).describe("Also point the org default models at the new configs (overwrites the current defaults).")
+        apply_defaults: external_exports.boolean().default(false).describe("Also make the new configs the org default models \u2014 only the roles that have none."),
+        overwrite_defaults: external_exports.boolean().default(false).describe("With apply_defaults: replace the defaults that are already set too.")
       }
     },
-    async ({ provider, api_key_env, api_key_secret, apply_defaults }) => runTool(async () => {
+    async ({ provider, api_key_env, api_key_secret, apply_defaults, overwrite_defaults }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
       const secretId = await resolveApiKey(api_key_env, api_key_secret);
       if (secretId == null) throw new Error("Pass api_key_env or api_key_secret \u2014 the quickstart needs a provider key.");
       const created = await quickstart.create({ provider, api_key_secret_id: secretId });
-      const defaults = apply_defaults ? await quickstart.apply() : void 0;
+      const defaults = apply_defaults ? await quickstart.apply(overwrite_defaults) : void 0;
       return {
         config_name: created.config_name,
         llm_config: created.configs.llm_config ? summarizeAuthored(created.configs.llm_config) : null,
@@ -40539,7 +40682,7 @@ function registerOrgDataTools(server, context) {
     "create_secret",
     {
       title: "Create an org secret",
-      description: "Store the value of an environment variable of the MCP server as an org Secret. The value never appears in the tool call or its result. Secrets are immutable (to rotate: delete_secret, then create again). Python code reads a secret it declares; LLM configs reference one by id (create_llm_config api_key_secret).",
+      description: "Store the value of an environment variable of the MCP server as an org Secret. The value never appears in the tool call or its result. To rotate an existing secret use update_secret. Python code reads a secret it declares; LLM configs reference one by id (create_llm_config api_key_secret).",
       inputSchema: {
         name: external_exports.string().min(1).max(255).describe("Org-unique secret name."),
         value_env: credentialEnvName(
@@ -40553,12 +40696,39 @@ function registerOrgDataTools(server, context) {
       const api = secrets();
       if (await api.findByName(name)) {
         throw new Error(
-          `A secret named "${name}" already exists. Secrets are immutable \u2014 delete_secret it first to replace its value, or pick another name.`
+          `A secret named "${name}" already exists \u2014 replace its value with update_secret, or pick another name.`
         );
       }
       const value = readCredentialEnv(value_env);
-      const created = await createOrExplainConflict(() => api.create(name, value), name, "delete_secret + create_secret");
+      const created = await createOrExplainConflict(() => api.create(name, value), name, "update_secret");
       return { secret: { id: created.id, name: created.name }, source: `environment variable ${value_env}` };
+    })
+  );
+  server.registerTool(
+    "update_secret",
+    {
+      title: "Replace an org secret's value",
+      description: "Replace the value of an existing org Secret in place with the value of an environment variable of the MCP server (rotate a key). Id and name stay, so every config, tool and flow using the secret gets the new value from its next run. The value never appears in the tool call or its result. Needs `secrets: update`.",
+      inputSchema: {
+        secret: idOrName.describe("The secret: backend id or exact name (list_secrets)."),
+        value_env: credentialEnvName(
+          "Environment variable of the MCP server holding the new value. EPICSTAFF_* / ES_MCP_* names are refused."
+        )
+      }
+    },
+    async ({ secret, value_env }) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const api = secrets();
+      const all = await api.list();
+      const secretId = await resolveNamedRef(secret, "Secret", async () => all, (row) => row.id, (row) => row.name);
+      const name = all.find((row) => row.id === secretId)?.name ?? String(secretId);
+      const value = readCredentialEnv(value_env);
+      const updated = await api.updateValue(secretId, name, value);
+      return {
+        secret: { id: updated.id, name: updated.name, usage_count: updated.usage_count ?? null },
+        source: `environment variable ${value_env}`
+      };
     })
   );
   server.registerTool(
@@ -42076,9 +42246,6 @@ var authTokenEnvSchema = credentialEnvName(
 );
 var authTokenSecretSchema = idOrName.describe("An existing org Secret (list_secrets) holding the Twilio auth token: id or name.");
 var phoneNumberSchema = external_exports.string().min(1).max(32).describe('Twilio phone number of the account in E.164 form, e.g. "+15551234567" (list_twilio_phone_numbers).');
-var webhookTriggerSchema = external_exports.number().int().describe(
-  "Id of an existing public (ngrok) webhook trigger Twilio calls \u2014 a localhost trigger is refused. Without one, Twilio cannot reach the channel."
-);
 var AUTH_TOKEN_INPUTS = { env: "auth_token_env", secret: "auth_token_secret" };
 function registerVoiceChannelTools(server, context) {
   const channels = new RealtimeChannelsApi(context.client);
@@ -42101,6 +42268,11 @@ function registerVoiceChannelTools(server, context) {
     return agentId;
   }
   async function configureWebhook(channel, accountSid, authTokenSecretId, phoneNumber, warnings) {
+    const voiceUrlError = channel.twilio?.voice_url_error;
+    if (voiceUrlError) {
+      warnings.push(`The Twilio webhook was not configured: ${voiceUrlError}`);
+      return { configured: false };
+    }
     let numbers;
     try {
       numbers = await channels.getPhoneNumbers(accountSid, authTokenSecretId);
@@ -42119,7 +42291,7 @@ function registerVoiceChannelTools(server, context) {
       const { webhook_url } = await channels.configureWebhook(number3.sid, channel.token);
       return { configured: true, webhook_url: redactChannelToken(webhook_url) };
     } catch (error2) {
-      warnings.push(`The channel is saved, but configuring the Twilio webhook failed (check the tunnel): ${errorText(error2)}`);
+      warnings.push(`The channel is saved, but configuring the Twilio webhook failed: ${errorText(error2)}`);
       return { configured: false };
     }
   }
@@ -42127,7 +42299,7 @@ function registerVoiceChannelTools(server, context) {
     "list_voice_channels",
     {
       title: "List voice channels",
-      description: "List the org's voice channels (phone numbers routed to an agent's voice): destination agent, enabled, Twilio account SID, phone number, whether an auth token is set, the webhook trigger and its public URL.",
+      description: "List the org's voice channels (phone numbers routed to an agent's voice): destination agent, enabled, Twilio account SID, phone number, whether an auth token is set, and the voice address Twilio calls (or why Twilio cannot reach this server).",
       inputSchema: {
         agent: idOrName.optional().describe("Only channels routed to this agent: backend id or exact name.")
       }
@@ -42144,7 +42316,7 @@ function registerVoiceChannelTools(server, context) {
     "create_voice_channel",
     {
       title: "Create a voice channel",
-      description: "Route a Twilio phone number to an agent's voice (the agent needs voice settings \u2014 set_agent_voice). Saves the channel, then its Twilio settings, then (configure_webhook, default on) points the number's webhook at the channel when a phone_number and a public webhook_trigger are given. The auth token comes from auth_token_env (env var of the MCP server) or auth_token_secret \u2014 never inline.",
+      description: "Route a Twilio phone number to an agent's voice (the agent needs voice settings \u2014 set_agent_voice). Saves the channel, then its Twilio settings, then (configure_webhook, default on) points the number's webhook at the channel's voice address when a phone_number is given \u2014 EpicStaff needs a public https base URL for that (WEBHOOK_PUBLIC_BASE_URL). The auth token comes from auth_token_env (env var of the MCP server) or auth_token_secret \u2014 never inline.",
       inputSchema: {
         name: external_exports.string().min(1).max(250).describe("Channel name."),
         agent: idOrName.optional().describe("Agent whose voice answers the calls: backend id or exact name."),
@@ -42153,11 +42325,10 @@ function registerVoiceChannelTools(server, context) {
         auth_token_env: authTokenEnvSchema.optional(),
         auth_token_secret: authTokenSecretSchema.optional(),
         phone_number: phoneNumberSchema.optional(),
-        webhook_trigger: webhookTriggerSchema.optional(),
-        configure_webhook: external_exports.boolean().default(true).describe("Point the Twilio number's webhook at this channel (needs phone_number + webhook_trigger).")
+        configure_webhook: external_exports.boolean().default(true).describe("Point the Twilio number's webhook at this channel (needs phone_number).")
       }
     },
-    async ({ name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, webhook_trigger, configure_webhook }) => runTool(async () => {
+    async ({ name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, configure_webhook }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
       const warnings = [];
@@ -42175,17 +42346,15 @@ function registerVoiceChannelTools(server, context) {
           channel: channel.id,
           account_sid,
           auth_token_secret_id: authTokenSecretId,
-          phone_number: phone_number ?? null,
-          webhook_trigger: webhook_trigger ?? null
+          phone_number: phone_number ?? null
         });
       } catch (error2) {
         throw new Error(
           `Voice channel "${name}" was created (id ${channel.id}) but its Twilio settings were refused: ${errorText(error2)} Fix them with update_voice_channel(channel: ${channel.id}, \u2026) or remove it with delete_voice_channel.`
         );
       }
-      const webhook = configure_webhook && phone_number !== void 0 && webhook_trigger !== void 0 ? await configureWebhook(channel, account_sid, authTokenSecretId, phone_number, warnings) : { configured: false };
-      if (webhook_trigger === void 0) warnings.push("No webhook_trigger: Twilio cannot reach this channel until one is set.");
       const [saved, agentNames] = await Promise.all([channels.getChannel(channel.id), loadAgentNames()]);
+      const webhook = configure_webhook && phone_number !== void 0 ? await configureWebhook(saved, account_sid, authTokenSecretId, phone_number, warnings) : { configured: false };
       return {
         channel: describeChannel(saved, agentNames),
         webhook,
@@ -42207,11 +42376,10 @@ function registerVoiceChannelTools(server, context) {
         auth_token_env: authTokenEnvSchema.optional(),
         auth_token_secret: authTokenSecretSchema.optional(),
         phone_number: phoneNumberSchema.nullable().optional(),
-        webhook_trigger: webhookTriggerSchema.nullable().optional(),
         configure_webhook: external_exports.boolean().optional().describe("Point the number's webhook at the channel. Default: on when a Twilio setting changes.")
       }
     },
-    async ({ channel, name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, webhook_trigger, configure_webhook }) => runTool(async () => {
+    async ({ channel, name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, configure_webhook }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
       const warnings = [];
@@ -42226,8 +42394,7 @@ function registerVoiceChannelTools(server, context) {
       const twilioRequest = {
         ...account_sid !== void 0 ? { account_sid } : {},
         ...authTokenSecretId != null ? { auth_token_secret_id: authTokenSecretId } : {},
-        ...phone_number !== void 0 ? { phone_number } : {},
-        ...webhook_trigger !== void 0 ? { webhook_trigger } : {}
+        ...phone_number !== void 0 ? { phone_number } : {}
       };
       const twilioChanged = Object.keys(twilioRequest).length > 0;
       if (Object.keys(channelRequest).length === 0 && !twilioChanged && configure_webhook !== true) {
@@ -42242,8 +42409,7 @@ function registerVoiceChannelTools(server, context) {
           channel: channelId,
           account_sid,
           auth_token_secret_id: authTokenSecretId,
-          phone_number: phone_number ?? null,
-          webhook_trigger: webhook_trigger ?? null
+          phone_number: phone_number ?? null
         };
       }
       if (Object.keys(channelRequest).length > 0) await channels.updateChannel(channelId, channelRequest);
@@ -42255,10 +42421,10 @@ function registerVoiceChannelTools(server, context) {
       if (configure_webhook ?? twilioChanged) {
         if (!twilio) {
           warnings.push("The webhook was not configured: the channel has no Twilio settings.");
-        } else if (twilio.phone_number && twilio.webhook_trigger && twilio.auth_token_secret_id != null) {
+        } else if (twilio.phone_number && twilio.auth_token_secret_id != null) {
           webhook = await configureWebhook(saved, twilio.account_sid, twilio.auth_token_secret_id, twilio.phone_number, warnings);
         } else {
-          warnings.push("The webhook was not configured: the channel needs a phone number, a webhook trigger and an auth token.");
+          warnings.push("The webhook was not configured: the channel needs a phone number and an auth token.");
         }
       }
       return {
@@ -42340,7 +42506,6 @@ function registerVoiceChannelTools(server, context) {
 }
 function describeChannel(channel, agentNames) {
   const twilio = channel.twilio;
-  const trigger = twilio?.webhook_trigger ?? null;
   return {
     id: channel.id,
     name: channel.name,
@@ -42355,12 +42520,8 @@ function describeChannel(channel, agentNames) {
       account_sid: twilio.account_sid,
       phone_number: twilio.phone_number,
       has_auth_token: twilio.auth_token_secret_id != null,
-      webhook_trigger: trigger ? {
-        id: trigger.id ?? null,
-        path: trigger.path,
-        provider_type: trigger.provider_type,
-        live_url: trigger.live_url ?? null
-      } : null
+      voice_url: twilio.voice_url ? redactChannelToken(twilio.voice_url) : null,
+      ...twilio.voice_url_error ? { voice_url_error: twilio.voice_url_error } : {}
     } : null,
     created_by: describeUser(channel.created_by),
     created_at: channel.created_at,
@@ -42762,7 +42923,7 @@ async function withRedactedErrors(sensitive, call) {
       value: sensitiveFields.has(issue2.field) ? REDACTED_VALUE : issue2.value,
       reason: scrub(issue2.reason)
     }));
-    const summary = issues?.length ? issues.map((issue2) => `${issue2.field}: ${issue2.reason}`).join("; ") : void 0;
+    const summary = issues?.length ? describeIssues(issues) : void 0;
     const message = summary ? `Validation failed \u2014 ${summary}` : scrub(`${error2.message}${backendReason(error2.bodyExcerpt)}`);
     throw new ApiError(error2.status, error2.url, message, issues);
   }
@@ -42770,8 +42931,9 @@ async function withRedactedErrors(sensitive, call) {
 function backendReason(bodyExcerpt) {
   if (!bodyExcerpt) return "";
   try {
-    const body = JSON.parse(bodyExcerpt);
-    const message = typeof body.message === "string" ? body.message : typeof body.detail === "string" ? body.detail : void 0;
+    const parsed = JSON.parse(bodyExcerpt);
+    const body = Array.isArray(parsed.errors) && typeof parsed.errors[0] === "object" && parsed.errors[0] !== null ? parsed.errors[0] : parsed;
+    const message = "message" in body && typeof body.message === "string" ? body.message : typeof body.detail === "string" ? body.detail : void 0;
     if (message === void 0) return "";
     return typeof body.code === "string" ? ` \u2014 ${body.code}: ${message}` : ` \u2014 ${message}`;
   } catch {
@@ -44166,6 +44328,161 @@ function registerAuditTools(server, context) {
   );
 }
 
+// src/api/dashboard.ts
+var DASHBOARD_RUN_TYPES = ["all", "live", "test"];
+var DASHBOARD_GROUPS = ["day", "month", "year"];
+var DASHBOARD_FLOW_ORDERINGS = ["runs", "success_rate", "avg_seconds", "total", "cost_usd"];
+var DASHBOARD_SOURCE_ORDERINGS = ["sessions", "total", "cost_usd"];
+var DASHBOARD_SOURCE_KINDS = ["user", "api_key_user", "api_key_system", "trigger", "plugin", "unknown"];
+var DASHBOARD_TRIGGER_TYPES = ["schedule", "webhook", "telegram"];
+var DashboardApi = class {
+  constructor(client) {
+    this.client = client;
+  }
+  client;
+  /** Org totals and active triggers from the periodic build; 404 `{code: "report_not_ready"}` until the first one. */
+  report() {
+    return this.client.get("dashboard/report/");
+  }
+  /** Sessions pending / running / waiting for user right now (not from the periodic build). */
+  live() {
+    return this.client.get("dashboard/live/");
+  }
+  /** Runs by status and tokens per period, plus per-flow and per-trigger totals for the range. */
+  stats(query) {
+    return this.client.get("dashboard/stats/", { query: { ...query } });
+  }
+  flows(query) {
+    return this.client.get("dashboard/flows/", { query: { ...query } });
+  }
+  sources(query) {
+    return this.client.get("dashboard/sources/", { query: { ...query } });
+  }
+  activeTriggers(query) {
+    return this.client.get("dashboard/active-triggers/", { query: { ...query } });
+  }
+};
+
+// src/tools/dashboard.tools.ts
+var DASHBOARD_VIEWS = ["overview", "live", "usage", "flows", "sources", "triggers"];
+var DEFAULT_RANGE_DAYS = 30;
+var PAGE_MAX = 100;
+var isoDate = external_exports.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
+var DASHBOARD_OFF = "the dashboard is turned off on this EpicStaff (DASHBOARD_ENABLED=false) \u2014 or it predates 1.7";
+function defaultRange(from, to) {
+  const end = to ?? (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  if (from) return { from, to: end };
+  const start = /* @__PURE__ */ new Date(`${end}T00:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - (DEFAULT_RANGE_DAYS - 1));
+  return { from: start.toISOString().slice(0, 10), to: end };
+}
+function pageOf2(response, offset) {
+  const nextOffset = offset + response.results.length;
+  return {
+    count: response.count,
+    returned: response.results.length,
+    results: response.results,
+    ...nextOffset < response.count ? { next_offset: nextOffset } : {}
+  };
+}
+function orderingFor(view, orderBy, ascending) {
+  if (orderBy === void 0) return void 0;
+  const allowed = view === "flows" ? DASHBOARD_FLOW_ORDERINGS : DASHBOARD_SOURCE_ORDERINGS;
+  if (!allowed.includes(orderBy)) {
+    throw new Error(`order_by "${orderBy}" does not apply to view "${view}" \u2014 use one of: ${allowed.join(", ")}.`);
+  }
+  return ascending ? orderBy : `-${orderBy}`;
+}
+function registerDashboardTools(server, context) {
+  const dashboard = new DashboardApi(context.client);
+  server.registerTool(
+    "get_dashboard",
+    {
+      title: "Read the dashboard",
+      description: `The active organization's dashboard, one view per call:
+- overview: totals (agents, flows, users, knowledge, files, configs, tools, plugins) and active trigger counts, from a report EpicStaff rebuilds periodically (built_at / next_build_at).
+- live: sessions pending, running and waiting for user input right now.
+- usage: runs by status (end/error/stop/expired) and tokens per day|month|year, plus per-flow and per-trigger totals for the range.
+- flows: per flow \u2014 runs, success rate, average and p95 seconds, tokens, cost (paged, sortable).
+- sources: who started sessions \u2014 users, API keys, triggers, plugins \u2014 with sessions, tokens, cost.
+- triggers: active schedule / webhook / Telegram trigger nodes with their flow and last / next run.
+usage, flows and sources cover from..to (inclusive dates, default the last ${DEFAULT_RANGE_DAYS} days). Token prompt / completion are what the UI calls input / output; cost_usd is a lower bound when unknown_cost_count > 0 (models without a price). Needs \`dashboard: read\`.`,
+      inputSchema: {
+        view: external_exports.enum(DASHBOARD_VIEWS).default("overview"),
+        from: isoDate.optional().describe("First day (usage, flows, sources)."),
+        to: isoDate.optional().describe("Last day, inclusive; default today (usage, flows, sources)."),
+        group: external_exports.enum(DASHBOARD_GROUPS).default("day").describe("Period size (usage)."),
+        run_type: external_exports.enum(DASHBOARD_RUN_TYPES).default("all").describe("live = real runs, test = test runs from the editor (usage, flows)."),
+        order_by: external_exports.enum([.../* @__PURE__ */ new Set([...DASHBOARD_FLOW_ORDERINGS, ...DASHBOARD_SOURCE_ORDERINGS])]).optional().describe(
+          `flows: ${DASHBOARD_FLOW_ORDERINGS.join(" | ")} (default runs); sources: ${DASHBOARD_SOURCE_ORDERINGS.join(" | ")} (default total). total = total tokens.`
+        ),
+        ascending: external_exports.boolean().default(false).describe("Sort lowest first (default highest first)."),
+        graph_ids: external_exports.array(external_exports.number().int().positive()).optional().describe("Only these flows (flows, triggers)."),
+        source_kinds: external_exports.array(external_exports.enum(DASHBOARD_SOURCE_KINDS)).optional().describe("Only these kinds of source (sources)."),
+        trigger_types: external_exports.array(external_exports.enum(DASHBOARD_TRIGGER_TYPES)).optional().describe("Only these triggers (triggers)."),
+        limit: external_exports.number().int().min(1).max(PAGE_MAX).default(20).describe(`Rows per page (flows, sources, triggers; max ${PAGE_MAX}).`),
+        offset: external_exports.number().int().min(0).default(0).describe("next_offset of the previous page.")
+      }
+    },
+    async (args) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const { view, group, run_type, ascending, limit, offset } = args;
+      return explainRefusals(
+        { action: "read the dashboard", requirement: "the `dashboard: read` permission in the active organization", notFound: DASHBOARD_OFF },
+        async () => {
+          const page = { limit, offset };
+          switch (view) {
+            case "overview":
+              try {
+                return await dashboard.report();
+              } catch (error2) {
+                if (error2 instanceof ApiError && error2.status === 404 && error2.bodyExcerpt?.includes("report_not_ready")) {
+                  throw new Error(
+                    "The dashboard report of this organization is not built yet \u2014 EpicStaff builds it periodically. Try again later; view live, usage, flows, sources and triggers work meanwhile."
+                  );
+                }
+                throw error2;
+              }
+            case "live":
+              return dashboard.live();
+            case "usage": {
+              const range = defaultRange(args.from, args.to);
+              return { ...range, ...await dashboard.stats({ ...range, group, run_type }) };
+            }
+            case "flows": {
+              const range = defaultRange(args.from, args.to);
+              const response = await dashboard.flows({
+                ...range,
+                run_type,
+                ordering: orderingFor("flows", args.order_by, ascending),
+                graph_id: args.graph_ids,
+                ...page
+              });
+              return { ...range, ...pageOf2(response, offset) };
+            }
+            case "sources": {
+              const range = defaultRange(args.from, args.to);
+              const response = await dashboard.sources({
+                ...range,
+                ordering: orderingFor("sources", args.order_by, ascending),
+                source_kind: args.source_kinds,
+                ...page
+              });
+              return { ...range, ...pageOf2(response, offset) };
+            }
+            case "triggers":
+              return pageOf2(
+                await dashboard.activeTriggers({ trigger_type: args.trigger_types, graph_id: args.graph_ids, ...page }),
+                offset
+              );
+          }
+        }
+      );
+    })
+  );
+}
+
 // src/api/first-setup.ts
 var FirstSetupApi = class {
   constructor(client) {
@@ -44627,6 +44944,7 @@ function registerAdministrationTools(server, context) {
   registerAdminRbacTools(server, context);
   registerPluginTools(server, context);
   registerAuditTools(server, context);
+  registerDashboardTools(server, context);
 }
 
 // src/tools/registry.ts
