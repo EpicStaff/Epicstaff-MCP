@@ -16,7 +16,7 @@ import { ApiError, toApiError } from './errors.js';
  *            auth endpoints and admin organization routes, same rules as the frontend.
  *            The frontend resolves the active org once at startup (ProfileService.bootstrapUser);
  *            the headless analogue resolves it lazily before the first org-scoped request.
- *  - errors: normalize 400/422 `{errors:[{field,value,reason}]}` bodies into ApiError.
+ *  - errors: normalize 400/422 `{errors:[...]}` bodies (see toApiError) into ApiError.
  */
 export interface RequestOptions {
   /** An array value repeats the key (`graph_id=1&graph_id=2`), as Angular HttpParams and DRF ListField expect. */

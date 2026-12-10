@@ -17,8 +17,18 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * `{errors: [...]}` — EpicStaff 1.7's envelope `{type, errors: [{code, detail, attr, context}]}`
+ * (utils/exception_handler.py render_error; `attr` null for a whole-request error) or the older
+ * `{field, value, reason}` items.
+ */
 interface BackendValidationBody {
-  errors: Array<{ field?: unknown; value?: unknown; reason?: unknown }>;
+  errors: Array<{ field?: unknown; value?: unknown; reason?: unknown; attr?: unknown; detail?: unknown }>;
+}
+
+/** "field: reason; reason" — a whole-request issue has no field. */
+export function describeIssues(issues: ValidationIssue[]): string {
+  return issues.map((issue) => (issue.field ? `${issue.field}: ${issue.reason}` : issue.reason)).join('; ');
 }
 
 function isValidationBody(body: unknown): body is BackendValidationBody {
@@ -42,12 +52,11 @@ export async function toApiError(response: Response, url: string): Promise<ApiEr
 
   if ((response.status === 400 || response.status === 422) && isValidationBody(body)) {
     const issues: ValidationIssue[] = body.errors.map((item) => ({
-      field: String(item.field ?? ''),
+      field: String(item.field ?? item.attr ?? ''),
       value: item.value,
-      reason: String(item.reason ?? ''),
+      reason: String(item.reason ?? item.detail ?? ''),
     }));
-    const summary = issues.map((issue) => `${issue.field}: ${issue.reason}`).join('; ');
-    return new ApiError(response.status, url, `Validation failed — ${summary}`, issues, excerpt(raw));
+    return new ApiError(response.status, url, `Validation failed — ${describeIssues(issues)}`, issues, excerpt(raw));
   }
 
   if (response.status === 403) {
