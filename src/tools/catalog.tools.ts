@@ -1,6 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { existsSync } from 'node:fs';
 import { z } from 'zod';
+import { keepToolConnections } from '../models/tool-connections.js';
 import type { AppContext } from '../context.js';
 import type { ApiClient } from '../http/client.js';
 import {
@@ -118,6 +119,22 @@ const fallbackLlmConfigSchema = idOrName
   .describe(
     'LLM config used instead of llm_config when it fails with a transient error: id or name; null = none. ' +
       'Must differ from llm_config (the backend refuses the same config with 400).',
+  );
+
+const useDefaultLlmConfigSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    "true = run with the organization's default agent model (update_default_models), resolved when a run starts; " +
+      'clears llm_config. Not together with llm_config.',
+  );
+
+const promptCachingSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    'Prompt-cache markers on Claude models that take them (the backend turns it off for other models): the first ' +
+      'call of a prompt costs 25% more on input, repeats within 5 minutes 5–10%.',
   );
 
 const agentGroupSchema = idOrName
@@ -335,6 +352,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         const current = await surfaces.get(surfaceId);
         const merged = mergeSurfaceBody(current, name, body as SurfaceBodyInput);
         const request = await buildSurfaceRequest(merged.name, merged.body);
+        if (request.python_tools) request.python_tools = keepToolConnections(request.python_tools, current.python_tools);
         const updated = await surfaces.update(surfaceId, request);
         return { surface: updated };
       }),
@@ -407,9 +425,14 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
           .string()
           .describe('Boot instructions — the agent system prompt. Stored as the agent\'s single instruction document.'),
         description: z.string().optional().describe('One-line summary of what this agent is for.'),
-        llm_config: idOrName.describe('LLM config the agent thinks with: backend id or exact name (list_llm_configs).'),
+        llm_config: idOrName
+          .optional()
+          .describe(
+            'LLM config the agent thinks with: backend id or exact name (list_llm_configs). Omit it to use the ' +
+              "organization's default agent model.",
+          ),
+        use_default_llm_config: useDefaultLlmConfigSchema,
         fallback_llm_config: fallbackLlmConfigSchema,
-        fcm_llm_config: idOrName.optional().describe('Separate LLM config for function calling: id or name.'),
         default_surfaces: z
           .array(
             z.strictObject({
@@ -422,7 +445,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         max_iter: z.number().int().positive().optional().describe('Max reasoning/tool-call iterations per run.'),
         max_rpm: z.number().int().positive().optional().describe('Max LLM requests per minute (unlimited when omitted).'),
         max_execution_time: z.number().int().positive().optional().describe('Max execution time per run (seconds).'),
-        cache: z.boolean().optional().describe('Whether tool-result caching is enabled.'),
+        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: z.number().int().nonnegative().optional().describe('Max retries when an LLM call fails.'),
         default_temperature: z.number().optional().describe('Default sampling temperature.'),
         metadata: z.record(z.string(), z.unknown()).optional().describe('Free-form metadata stored with the agent.'),
@@ -469,9 +492,9 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
               '(documents added in the editor are dropped); omit to keep the current instructions.',
           ),
         description: z.string().optional(),
-        llm_config: idOrName.optional(),
+        llm_config: idOrName.optional().describe('A new own LLM config (turns use_default_llm_config off).'),
+        use_default_llm_config: useDefaultLlmConfigSchema,
         fallback_llm_config: fallbackLlmConfigSchema,
-        fcm_llm_config: idOrName.optional(),
         default_surfaces: z
           .array(
             z.strictObject({
@@ -483,7 +506,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         max_iter: z.number().int().positive().optional(),
         max_rpm: z.number().int().positive().optional(),
         max_execution_time: z.number().int().positive().optional(),
-        cache: z.boolean().optional(),
+        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: z.number().int().nonnegative().optional(),
         default_temperature: z.number().optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
@@ -737,13 +760,13 @@ interface AgentBodyInput {
   instructions?: string;
   description?: string;
   llm_config?: number | string;
+  use_default_llm_config?: boolean;
   fallback_llm_config?: number | string | null;
-  fcm_llm_config?: number | string;
   default_surfaces?: Array<{ surface: number | string; place: 'all' | 'flow' | 'chat' }>;
   max_iter?: number;
   max_rpm?: number;
   max_execution_time?: number;
-  cache?: boolean;
+  prompt_caching_enabled?: boolean;
   max_retry_limit?: number;
   default_temperature?: number;
   metadata?: Record<string, unknown>;
@@ -761,20 +784,19 @@ async function resolveDefaultSurfaces(
 
 async function buildAgentRequest(
   name: string,
-  body: AgentBodyInput & { instructions: string; llm_config: number | string },
+  body: AgentBodyInput & { instructions: string },
   resolvers: AgentResolvers,
 ): Promise<CreateAgentDefinitionRequest> {
   const request: CreateAgentDefinitionRequest = {
     name,
     instruction_list: toInstructionList(body.instructions),
-    llm_config: await resolvers.resolveLlmConfig(body.llm_config),
   };
+  if (body.llm_config !== undefined) request.llm_config = await resolvers.resolveLlmConfig(body.llm_config);
   if (body.description !== undefined) request.description = body.description;
   if (body.fallback_llm_config !== undefined) {
     request.fallback_llm_config =
       body.fallback_llm_config === null ? null : await resolvers.resolveLlmConfig(body.fallback_llm_config);
   }
-  if (body.fcm_llm_config !== undefined) request.fcm_llm_config = await resolvers.resolveLlmConfig(body.fcm_llm_config);
   if (body.default_surfaces !== undefined) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
@@ -796,7 +818,6 @@ async function buildAgentPatch(
     request.fallback_llm_config =
       body.fallback_llm_config === null ? null : await resolvers.resolveLlmConfig(body.fallback_llm_config);
   }
-  if (body.fcm_llm_config !== undefined) request.fcm_llm_config = await resolvers.resolveLlmConfig(body.fcm_llm_config);
   if (body.default_surfaces !== undefined) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
@@ -809,7 +830,8 @@ function assignAgentKnobs(request: Partial<CreateAgentDefinitionRequest>, body: 
   if (body.max_iter !== undefined) request.max_iter = body.max_iter;
   if (body.max_rpm !== undefined) request.max_rpm = body.max_rpm;
   if (body.max_execution_time !== undefined) request.max_execution_time = body.max_execution_time;
-  if (body.cache !== undefined) request.cache = body.cache;
+  if (body.use_default_llm_config !== undefined) request.use_default_llm_config = body.use_default_llm_config;
+  if (body.prompt_caching_enabled !== undefined) request.prompt_caching_enabled = body.prompt_caching_enabled;
   if (body.max_retry_limit !== undefined) request.max_retry_limit = body.max_retry_limit;
   if (body.default_temperature !== undefined) request.default_temperature = body.default_temperature;
   if (body.metadata !== undefined) request.metadata = body.metadata;

@@ -78,7 +78,7 @@ class MockBackend {
     if (key === 'GET /api/source-collections/') return { status: 200, body: this.collections };
     if (key === 'GET /api/embedding-configs/') return { status: 200, body: this.embeddingConfigs };
     if (key === 'GET /api/agent-labels/') return { status: 200, body: this.agentGroups };
-    if (key === 'GET /api/default-models/') return { status: 200, body: { memory_embedding_config: 71 } };
+    if (key === 'GET /api/default-models/') return { status: 200, body: { embedding_config: 71 } };
 
     // surface CRUD
     if (key === 'POST /api/surfaces/') {

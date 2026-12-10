@@ -22,9 +22,9 @@ import { idOrName, recycleBinHint, resolveCredential, resolveNamedRef } from './
 /**
  * Voice channels: a phone number (Twilio) whose inbound calls reach an agent's voice. A channel is
  * two backend rows — `realtime-channels/` (name, destination agent, enabled) and `twilio-channels/`
- * (account SID, the org Secret holding the Twilio auth token, phone number, webhook trigger) — saved
- * in that order, then the Twilio number's webhook is pointed at the channel, as the editor's
- * channel dialog does. The auth token comes from an environment variable of the MCP server or an
+ * (account SID, the org Secret holding the Twilio auth token, phone number) — saved in that order,
+ * then the Twilio number's webhook is pointed at the channel's voice address, as the editor's channel
+ * dialog does. EpicStaff 1.7 builds that address from its public base URL (no webhook trigger). The auth token comes from an environment variable of the MCP server or an
  * existing org Secret; the channel's routing token is never returned.
  */
 
@@ -44,14 +44,6 @@ const phoneNumberSchema = z
   .min(1)
   .max(32)
   .describe('Twilio phone number of the account in E.164 form, e.g. "+15551234567" (list_twilio_phone_numbers).');
-
-const webhookTriggerSchema = z
-  .number()
-  .int()
-  .describe(
-    'Id of an existing public (ngrok) webhook trigger Twilio calls — a localhost trigger is refused. Without one, ' +
-      'Twilio cannot reach the channel.',
-  );
 
 const AUTH_TOKEN_INPUTS = { env: 'auth_token_env', secret: 'auth_token_secret' };
 
@@ -93,6 +85,11 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
     phoneNumber: string,
     warnings: string[],
   ): Promise<{ configured: boolean; webhook_url?: string }> {
+    const voiceUrlError = channel.twilio?.voice_url_error;
+    if (voiceUrlError) {
+      warnings.push(`The Twilio webhook was not configured: ${voiceUrlError}`);
+      return { configured: false };
+    }
     let numbers: TwilioPhoneNumber[];
     try {
       numbers = await channels.getPhoneNumbers(accountSid, authTokenSecretId);
@@ -112,7 +109,7 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
       const { webhook_url } = await channels.configureWebhook(number.sid, channel.token);
       return { configured: true, webhook_url: redactChannelToken(webhook_url) };
     } catch (error) {
-      warnings.push(`The channel is saved, but configuring the Twilio webhook failed (check the tunnel): ${errorText(error)}`);
+      warnings.push(`The channel is saved, but configuring the Twilio webhook failed: ${errorText(error)}`);
       return { configured: false };
     }
   }
@@ -123,7 +120,8 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
       title: 'List voice channels',
       description:
         'List the org\'s voice channels (phone numbers routed to an agent\'s voice): destination agent, enabled, ' +
-        'Twilio account SID, phone number, whether an auth token is set, the webhook trigger and its public URL.',
+        'Twilio account SID, phone number, whether an auth token is set, and the voice address Twilio calls (or why ' +
+        'Twilio cannot reach this server).',
       inputSchema: {
         agent: idOrName.optional().describe('Only channels routed to this agent: backend id or exact name.'),
       },
@@ -150,7 +148,8 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
       description:
         'Route a Twilio phone number to an agent\'s voice (the agent needs voice settings — set_agent_voice). ' +
         'Saves the channel, then its Twilio settings, then (configure_webhook, default on) points the number\'s ' +
-        'webhook at the channel when a phone_number and a public webhook_trigger are given. The auth token comes ' +
+        'webhook at the channel\'s voice address when a phone_number is given — EpicStaff needs a public https base ' +
+        'URL for that (WEBHOOK_PUBLIC_BASE_URL). The auth token comes ' +
         'from auth_token_env (env var of the MCP server) or auth_token_secret — never inline.',
       inputSchema: {
         name: z.string().min(1).max(250).describe('Channel name.'),
@@ -160,14 +159,13 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
         auth_token_env: authTokenEnvSchema.optional(),
         auth_token_secret: authTokenSecretSchema.optional(),
         phone_number: phoneNumberSchema.optional(),
-        webhook_trigger: webhookTriggerSchema.optional(),
         configure_webhook: z
           .boolean()
           .default(true)
-          .describe('Point the Twilio number\'s webhook at this channel (needs phone_number + webhook_trigger).'),
+          .describe('Point the Twilio number\'s webhook at this channel (needs phone_number).'),
       },
     },
-    async ({ name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, webhook_trigger, configure_webhook }) =>
+    async ({ name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, configure_webhook }) =>
       runTool(async () => {
         await context.auth.ensureAuthenticated();
         await context.org.requireActiveOrg();
@@ -188,7 +186,6 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
             account_sid,
             auth_token_secret_id: authTokenSecretId,
             phone_number: phone_number ?? null,
-            webhook_trigger: webhook_trigger ?? null,
           });
         } catch (error) {
           throw new Error(
@@ -196,12 +193,12 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
               `Fix them with update_voice_channel(channel: ${channel.id}, …) or remove it with delete_voice_channel.`,
           );
         }
-        const webhook =
-          configure_webhook && phone_number !== undefined && webhook_trigger !== undefined
-            ? await configureWebhook(channel, account_sid, authTokenSecretId, phone_number, warnings)
-            : { configured: false };
-        if (webhook_trigger === undefined) warnings.push('No webhook_trigger: Twilio cannot reach this channel until one is set.');
+        // Re-read: the voice address and its error come with the Twilio settings.
         const [saved, agentNames] = await Promise.all([channels.getChannel(channel.id), loadAgentNames()]);
+        const webhook =
+          configure_webhook && phone_number !== undefined
+            ? await configureWebhook(saved, account_sid, authTokenSecretId, phone_number, warnings)
+            : { configured: false };
         return {
           channel: describeChannel(saved, agentNames),
           webhook,
@@ -227,14 +224,13 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
         auth_token_env: authTokenEnvSchema.optional(),
         auth_token_secret: authTokenSecretSchema.optional(),
         phone_number: phoneNumberSchema.nullable().optional(),
-        webhook_trigger: webhookTriggerSchema.nullable().optional(),
         configure_webhook: z
           .boolean()
           .optional()
           .describe('Point the number\'s webhook at the channel. Default: on when a Twilio setting changes.'),
       },
     },
-    async ({ channel, name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, webhook_trigger, configure_webhook }) =>
+    async ({ channel, name, agent, enabled, account_sid, auth_token_env, auth_token_secret, phone_number, configure_webhook }) =>
       runTool(async () => {
         await context.auth.ensureAuthenticated();
         await context.org.requireActiveOrg();
@@ -254,7 +250,6 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
           ...(account_sid !== undefined ? { account_sid } : {}),
           ...(authTokenSecretId != null ? { auth_token_secret_id: authTokenSecretId } : {}),
           ...(phone_number !== undefined ? { phone_number } : {}),
-          ...(webhook_trigger !== undefined ? { webhook_trigger } : {}),
         };
         const twilioChanged = Object.keys(twilioRequest).length > 0;
         if (Object.keys(channelRequest).length === 0 && !twilioChanged && configure_webhook !== true) {
@@ -272,7 +267,6 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
             account_sid,
             auth_token_secret_id: authTokenSecretId,
             phone_number: phone_number ?? null,
-            webhook_trigger: webhook_trigger ?? null,
           };
         }
 
@@ -286,10 +280,10 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
         if (configure_webhook ?? twilioChanged) {
           if (!twilio) {
             warnings.push('The webhook was not configured: the channel has no Twilio settings.');
-          } else if (twilio.phone_number && twilio.webhook_trigger && twilio.auth_token_secret_id != null) {
+          } else if (twilio.phone_number && twilio.auth_token_secret_id != null) {
             webhook = await configureWebhook(saved, twilio.account_sid, twilio.auth_token_secret_id, twilio.phone_number, warnings);
           } else {
-            warnings.push('The webhook was not configured: the channel needs a phone number, a webhook trigger and an auth token.');
+            warnings.push('The webhook was not configured: the channel needs a phone number and an auth token.');
           }
         }
         return {
@@ -382,7 +376,6 @@ export function registerVoiceChannelTools(server: McpServer, context: AppContext
 /** A channel as tool output — never its routing token; the auth token only as a presence flag. */
 function describeChannel(channel: RealtimeChannel, agentNames: Map<number, string>): Record<string, unknown> {
   const twilio = channel.twilio;
-  const trigger = twilio?.webhook_trigger ?? null;
   return {
     id: channel.id,
     name: channel.name,
@@ -403,14 +396,8 @@ function describeChannel(channel: RealtimeChannel, agentNames: Map<number, strin
           account_sid: twilio.account_sid,
           phone_number: twilio.phone_number,
           has_auth_token: twilio.auth_token_secret_id != null,
-          webhook_trigger: trigger
-            ? {
-                id: trigger.id ?? null,
-                path: trigger.path,
-                provider_type: trigger.provider_type,
-                live_url: trigger.live_url ?? null,
-              }
-            : null,
+          voice_url: twilio.voice_url ? redactChannelToken(twilio.voice_url) : null,
+          ...(twilio.voice_url_error ? { voice_url_error: twilio.voice_url_error } : {}),
         }
       : null,
     created_by: describeUser(channel.created_by),

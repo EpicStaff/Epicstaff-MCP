@@ -40,8 +40,9 @@ One responsibility: materialize the local flow on the server, safely.
    and stored as org secrets `es-mcp:<ENV_NAME>` (reused by name on repush). The server's own
    variables (`EPICSTAFF_*`, `ES_MCP_*`) are refused as credential sources. EpicStaff only lets a
    signed-in user manage secrets, so this needs `EPICSTAFF_USERNAME` / `EPICSTAFF_PASSWORD`. If push
-   reports that a secret "holds a different value", the env value was rotated: secrets are
-   immutable — ask the user to delete that secret in EpicStaff, then repush.
+   reports that a secret "holds a different value", the env value was rotated: confirm with the user,
+   then `update_secret(secret, value_env)` replaces it in place (every flow using it gets the new
+   value), and repush.
    Key-value tables named by `key-value` nodes are found by name and created if missing.
 5. Report: graph id, what was created vs updated, and the editor link from the response.
    Suggest opening the flow in the EpicStaff editor to see it.

@@ -153,6 +153,10 @@ export interface ClassificationDecisionTableNodeDto extends AuthorshipFields, Nu
   post_output_variable_path: string | null;
   prompt_configs: PromptConfigDto[];
   default_llm_config: number | null;
+  /** EpicStaff 1.7: follow the organization's default CDT model (default_llm_config is then null). */
+  use_default_llm_config?: boolean;
+  /** EpicStaff 1.7: retried once when a prompt's own config fails with a provider-side error. */
+  fallback_llm_config?: number | null;
   default_next_node_id: number | null;
   next_error_node_id: number | null;
   condition_groups: CdtConditionGroupDto[];
@@ -171,6 +175,8 @@ export interface ClassificationDecisionTableNodeWrite extends Required<CdtStorag
   post_output_variable_path: string | null;
   prompt_configs: PromptConfigWrite[];
   default_llm_config: number | null;
+  use_default_llm_config: boolean;
+  fallback_llm_config: number | null;
   /** Emitted only when resolved to a persisted node (mirrors frontend conditional spread). */
   default_next_node_id?: number;
   default_next_node_temp_id?: string;

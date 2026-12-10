@@ -225,6 +225,8 @@ function toCdtTableState(dto: ClassificationDecisionTableNodeDto, uuidOf: UuidRe
     })),
     prompts,
     default_llm_config: dto.default_llm_config,
+    use_default_llm_config: dto.use_default_llm_config ?? false,
+    fallback_llm_config: dto.fallback_llm_config ?? null,
     default_next_node: uuidOf(dto.default_next_node_id),
     next_error_node: uuidOf(dto.next_error_node_id),
     pre_computation: {
@@ -380,7 +382,7 @@ export function buildRemoteState(dto: GraphDto): GraphState {
       (node): GraphNode => ({
         ...baseNode('subgraph', node),
         type: 'subgraph',
-        data: { id: node.subgraph },
+        data: { id: node.subgraph, separate_session: node.separate_session ?? false },
       })
     ),
     ...(dto.webhook_trigger_node_list ?? []).map(
@@ -465,6 +467,7 @@ export function buildRemoteState(dto: GraphDto): GraphState {
           // carries the effective graph method, so recover it from there.
           search_method: node.search_method ?? node.search_configs?.graph?.search_method ?? null,
           search_configs: node.search_configs ?? null,
+          continue_on_search_error: node.continue_on_search_error ?? false,
         },
       })
     ),

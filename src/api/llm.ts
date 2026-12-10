@@ -105,15 +105,21 @@ export interface CreateEmbeddingConfigRequest {
   extra_headers?: Record<string, string>;
 }
 
-/** `GET default-models/` — the active org's default model picks (DefaultModelsSerializer). */
+/**
+ * `GET default-models/` — the active org's default model per role (DefaultModelsSerializer, EpicStaff 1.7
+ * EST-5181: the function-calling, project-manager and memory slots are gone).
+ */
 export interface DefaultModels {
+  /** Agents with use_default_llm_config run on it. */
   agent_llm_config: number | null;
-  agent_fcm_llm_config: number | null;
+  /** The Flow Assistant explains flows with it. */
+  flow_assistant_llm_config: number | null;
+  /** New classification decision-table nodes start with it; nodes with use_default_llm_config follow it. */
+  cdt_llm_config: number | null;
+  /** Preselected for a new knowledge collection. */
+  embedding_config: number | null;
   voice_llm_config: number | null;
   transcription_llm_config: number | null;
-  project_manager_llm_config: number | null;
-  memory_embedding_config: number | null;
-  memory_llm_config: number | null;
 }
 
 /** `UpdateDefaultModelsRequest`: any subset; a field left out keeps its value (DRF update). */
@@ -267,7 +273,7 @@ export function lookupModelId(
 
 /**
  * Resolve "the org default embedder" to an embedding-config id: the org's default
- * embedding config (`default-models/` → `memory_embedding_config`) when set, else the
+ * embedding config (`default-models/` → `embedding_config`) when set, else the
  * sole config. Errors when the choice is genuinely undecidable.
  */
 export async function resolveDefaultEmbeddingConfigId(llm: LlmApi): Promise<number> {
@@ -278,7 +284,7 @@ export async function resolveDefaultEmbeddingConfigId(llm: LlmApi): Promise<numb
         '(knowledge indexing needs an embedder).',
     );
   }
-  const defaultId = defaults.memory_embedding_config;
+  const defaultId = defaults.embedding_config;
   if (defaultId != null && configs.some((config) => config.id === defaultId)) {
     return defaultId;
   }

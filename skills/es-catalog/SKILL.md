@@ -53,9 +53,10 @@ the next push of those flows fails because the name no longer resolves.
 Every reference input accepts **either a backend id (number) or the exact existing name
 (string)**, resolved case-insensitively:
 
-- `create_agent` / `update_agent`: `llm_config`, `fallback_llm_config` (used when the primary fails
-  with a transient error; must differ from `llm_config`), `fcm_llm_config`, `default_surfaces[].surface`,
-  `group`
+- `create_agent` / `update_agent`: `llm_config` (or `use_default_llm_config: true` for the org default
+  agent model), `fallback_llm_config` (used when the primary fails with a transient error; must differ
+  from `llm_config`), `default_surfaces[].surface`, `group`. `prompt_caching_enabled` turns on Claude
+  prompt caching (ignored for other models).
 - `create_surface` / `update_surface`: `owner_agent`, `group`, `python_tools[].tool`, `mcp_tools[].tool`,
   `knowledge[].collection`
 - `create_collection` / `attach_rag`: `embedder`, `llm_config`
@@ -128,14 +129,16 @@ the chunks indexing actually stored for a document (empty or garbled text, chunk
 - **Model configuration:** `create_llm_config`, `update_llm_config`, `delete_llm_config`,
   `list_embedding_configs`, `create_embedding_config`, `update_embedding_config`,
   `delete_embedding_config`, `get_settings` (org default models, python execution-timeout bounds,
-  recycle-bin retention, quickstart status), `update_default_models`, `run_quickstart` (one provider
-  key → ready LLM + embedding configs). LLM and embedding configs are deleted **for good**, and what
+  recycle-bin retention, quickstart status), `update_default_models` (one default per role: agents,
+  Flow Assistant, classification tables, embedder), `run_quickstart` (one provider key → ready LLM +
+  embedding configs; `apply_defaults` fills only the empty roles unless `overwrite_defaults`). LLM and embedding configs are deleted **for good**, and what
   used them loses the reference (agents, flows and collections; the org default slots) — run
   `dry_run: true` first to see that usage. Only a config used by something you cannot see is skipped.
-- **Secrets:** `list_secrets`, `create_secret`, `delete_secret`. A secret value never travels
-  through a tool call: `create_secret` (and `api_key_env` on the config tools) read it from an
-  environment variable of the MCP server; nothing ever returns it. Secrets are immutable — to
-  rotate, delete and create again. They need a signed-in session (`EPICSTAFF_USERNAME` /
+- **Secrets:** `list_secrets`, `create_secret`, `update_secret`, `delete_secret`. A secret value never
+  travels through a tool call: `create_secret`, `update_secret` (and `api_key_env` on the config tools)
+  read it from an environment variable of the MCP server; nothing ever returns it. To rotate a key,
+  `update_secret` replaces the value in place — everything using the secret gets it on its next run;
+  deleting would break those references. They need a signed-in session (`EPICSTAFF_USERNAME` /
   `EPICSTAFF_PASSWORD`), not `EPICSTAFF_API_TOKEN`.
 - **Key-value tables:** `list_key_value_tables`, `create_key_value_table`, `update_key_value_table`,
   `delete_key_value_table`, `list_key_value_entries`, `write_key_value_entries` (hand-edit entries

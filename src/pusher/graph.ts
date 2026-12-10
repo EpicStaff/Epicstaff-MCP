@@ -6,6 +6,8 @@ import { type FlowLock, contentHash, getEntity, removeEntity, setEntity } from '
 import type { GraphNode, GraphState } from '../graph/graph-state.js';
 import type { AgentNodeTaskUi } from '../models/nodes/agent-node.js';
 import type { CustomPythonCode } from '../models/nodes/python-node.js';
+import type { InlineSurface } from '../models/nodes/task-node.js';
+import { keepToolConnections } from '../models/tool-connections.js';
 import { buildBulkSavePayload } from '../graph/bulk-save.js';
 import { getNodeDiff } from '../graph/diff.js';
 import { buildRemoteState, collectOrphanEdgeIds } from '../graph/remote-state.js';
@@ -502,6 +504,9 @@ export function inheritUnrepresentableFields(desired: GraphState, remote: GraphS
       node.postStorageGrants ??= previous.postStorageGrants;
     } else if (node.type === 'agent' && previous.type === 'agent') {
       inheritAgentTaskIds(node.data.tasks ?? [], previous.data.tasks ?? []);
+      inheritToolConnections(node.data.inline_surface, previous.data.inline_surface);
+    } else if (node.type === 'task' && previous.type === 'task') {
+      inheritToolConnections(node.data.inline_surface, previous.data.inline_surface);
     } else if (node.type === 'note' && previous.type === 'note') {
       // GraphNote has no node_name column — the name lives only in flow source / the lockfile.
       previous.node_name = node.node_name;
@@ -523,6 +528,11 @@ function inheritPythonCodeSettings(code: CustomPythonCode, previous: CustomPytho
   code.secret_ids ??= previous.secret_ids;
   if (code.venv_id === undefined && previous.venv_id !== undefined) code.venv_id = previous.venv_id;
   code.execution_timeout ??= previous.execution_timeout;
+}
+
+/** Keep the inline surface's python tool connections (and what the editor set on them) instead of recreating them. */
+function inheritToolConnections(surface: InlineSurface | null | undefined, previous: InlineSurface | null | undefined): void {
+  if (surface && previous) surface.python_tools = keepToolConnections(surface.python_tools, previous.python_tools ?? []);
 }
 
 /** Give compiled sub-tasks the ids of the persisted tasks at the same position. */

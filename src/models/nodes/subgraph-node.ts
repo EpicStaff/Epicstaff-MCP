@@ -16,6 +16,8 @@ export interface SubGraphNodeDto extends AuthorshipFields, NumberedNodeDto {
   subgraph_detail?: GetGraphLightRequest | null;
   input_map: Record<string, unknown>;
   output_variable_path: string | null;
+  /** EpicStaff 1.7: the child flow starts as its own session; this flow carries on without its result. */
+  separate_session?: boolean;
   metadata: Record<string, unknown>;
 }
 
@@ -25,5 +27,6 @@ export interface SubGraphNodeWrite {
   subgraph: number | null;
   input_map: Record<string, unknown>;
   output_variable_path: string | null;
+  separate_session: boolean;
   metadata: NodeDtoMetadata;
 }

@@ -426,6 +426,38 @@ describe('coverage tools (mock backend)', () => {
     expect(result.body.error).toMatch(/value was rejected \(value not shown\)/);
   });
 
+  it('update_secret replaces the value in place with the user session, and never returns or logs it', async () => {
+    process.env.COVERAGE_TEST_KEY = SECRET_VALUE;
+    const logged: string[] = [];
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      logged.push(String(chunk));
+      return true;
+    });
+    route('GET /api/secrets/', { status: 200, body: { count: 1, results: [{ id: 21, name: 'openai', tail: 'old1', usage_count: 3 }] } });
+    route('PUT /api/secrets/21/value/', { status: 200, body: { id: 21, name: 'openai', tail: SECRET_VALUE.slice(-4), usage_count: 3 } });
+
+    const result = await call('update_secret', { secret: 'openai', value_env: 'COVERAGE_TEST_KEY' });
+
+    expect(result.isError, result.text).toBe(false);
+    const put = requests('PUT', '/api/secrets/21/value/')[0]!;
+    expect(put.body).toEqual({ value: SECRET_VALUE });
+    expect(put.headers.get('X-Api-Key')).toBeNull();
+    expect(result.body.data).toEqual({ secret: { id: 21, name: 'openai', usage_count: 3 }, source: 'environment variable COVERAGE_TEST_KEY' });
+    expect(result.text).not.toContain(SECRET_VALUE);
+    expect(result.text).not.toContain(SECRET_VALUE.slice(-4));
+    expect(logged.join('')).not.toContain(SECRET_VALUE);
+
+    route('PUT /api/secrets/21/value/', {
+      status: 400,
+      body: { type: 'validation_error', errors: [{ code: 'invalid', detail: `bad ${SECRET_VALUE}`, attr: 'value' }] },
+    });
+    const refused = await call('update_secret', { secret: 21, value_env: 'COVERAGE_TEST_KEY' });
+    expect(refused.body.error).toMatch(/Changing the value of secret "openai" failed with HTTP 400 — the secret value was rejected/);
+    expect(refused.text).not.toContain(SECRET_VALUE);
+    stderr.mockRestore();
+    expect(logged.join('')).not.toContain(SECRET_VALUE);
+  });
+
   it('create_secret refuses the MCP server\'s own variables', async () => {
     const result = await call('create_secret', { name: 'x', value_env: 'EPICSTAFF_PASSWORD' });
     expect(result.isError).toBe(true);
@@ -518,12 +550,12 @@ describe('coverage tools (mock backend)', () => {
     route('GET /api/embedding-configs/', { status: 200, body: [{ id: 71, custom_name: 'embed', model: 20 }] });
     route('PUT /api/default-models/', (request) => ({ status: 200, body: request.body }));
 
-    await call('update_default_models', { agent_llm_config: 'fast', memory_embedding_config: 'embed', memory_llm_config: null });
+    await call('update_default_models', { agent_llm_config: 'fast', embedding_config: 'embed', cdt_llm_config: null });
 
     expect(requests('PUT', '/api/default-models/')[0]?.body).toEqual({
       agent_llm_config: 55,
-      memory_llm_config: null,
-      memory_embedding_config: 71,
+      cdt_llm_config: null,
+      embedding_config: 71,
     });
   });
 
@@ -537,6 +569,10 @@ describe('coverage tools (mock backend)', () => {
     expect(isError, JSON.stringify(body)).toBe(false);
     expect(requests('POST', '/api/quickstart/')[0]?.body).toEqual({ provider: 'openai', api_key_secret_id: 21 });
     expect(body.data.default_models).toEqual({ agent_llm_config: 60 });
+    // EpicStaff 1.7 fills only the empty defaults unless asked to overwrite.
+    expect(requests('POST', '/api/quickstart/apply/')[0]?.body).toEqual({ overwrite: false });
+    await call('run_quickstart', { provider: 'openai', api_key_secret: 'openai-key', apply_defaults: true, overwrite_defaults: true });
+    expect(requests('POST', '/api/quickstart/apply/')[1]?.body).toEqual({ overwrite: true });
   });
 
   // ----- key-value tables -----------------------------------------------------------

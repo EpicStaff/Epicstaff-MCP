@@ -107,7 +107,8 @@ nested JSON. The object model is for *your* structuring discipline; the backend 
    - `surfaces` — what each agent may touch: tools, knowledge, instructions. One-off needs
      go as `inline_surface` on the node instead of polluting the catalog.
    - `agents` — AgentDefinitions: `instructions` (stored as the agent's single instruction
-     document), `llm_config`, `default_surfaces`.
+     document), `llm_config` — or `use_default_llm_config: true` for the organization's default agent
+     model — and `default_surfaces`. (`cache` and `fcm_llm_config` were removed in EpicStaff 1.7.)
    - `flow.nodes` / `flow.edges` — the graph. Never write coordinates; layout is computed.
      Edges are always `{ from, to }`. Branching = a `decision-table` node (rules over flow state,
      each routing to one node) — EpicStaff removed conditional edges, and an edge `condition:`

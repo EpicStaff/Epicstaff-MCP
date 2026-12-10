@@ -1,5 +1,6 @@
 import type { ApiClient } from '../http/client.js';
 import type { AuthorshipFields } from '../models/authorship.js';
+import type { PythonToolConnection } from '../models/tool-connections.js';
 
 /**
  * Surface API — ported from features/agent-definitions/services/surfaces-api.service.ts
@@ -9,7 +10,8 @@ import type { AuthorshipFields } from '../models/authorship.js';
 export type ToolMode = 'allow' | 'deny';
 export type PermTriState = 'allow' | 'unset' | 'deny';
 
-export interface SurfacePythonTool {
+/** A python tool connection (see models/tool-connections.ts for its id / name / description / settings). */
+export interface SurfacePythonTool extends PythonToolConnection {
   python_tool: number;
   mode: ToolMode;
 }

@@ -46,6 +46,7 @@ export function validateFlow(source: FlowSource, resolved: ResolvedFlow): Diagno
   validateOwnerAgentAttachments(source, diagnostics);
   validateTopology(source, diagnostics);
   validateKnowledgeRetrieverNodes(source, diagnostics);
+  validateClassificationModels(source, diagnostics);
   validateKeyValueNodes(source, diagnostics);
   validateTemplates(source, diagnostics);
   validateUnusedEntities(source, resolved, diagnostics);
@@ -82,6 +83,21 @@ function validateTemplates(source: FlowSource, diagnostics: Diagnostic[]): void 
 // ---------------------------------------------------------------------------
 
 const QUERY_PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** A classification table classifies with its own llm_config or the org default — exactly one (EpicStaff 1.7). */
+function validateClassificationModels(source: FlowSource, diagnostics: Diagnostic[]): void {
+  for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
+    if (node.type !== 'classification-decision-table') continue;
+    if ((node.llm_config === undefined) === (node.use_default_llm_config !== true)) {
+      diagnostics.push(
+        makeError(
+          `flow.nodes.${nodeName}.llm_config`,
+          'set either llm_config or use_default_llm_config: true (not both, not neither)',
+        ),
+      );
+    }
+  }
+}
 
 function validateKnowledgeRetrieverNodes(source: FlowSource, diagnostics: Diagnostic[]): void {
   for (const [nodeName, node] of Object.entries(source.flow.nodes)) {

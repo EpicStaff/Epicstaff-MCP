@@ -345,7 +345,7 @@ async function fetchReferencedEntityNames(
   }
 
   const needsLlmConfigs = dto.classification_decision_table_node_list.some(
-    (node) => node.default_llm_config != null,
+    (node) => node.default_llm_config != null || node.fallback_llm_config != null,
   );
   const needsPythonTools = inlineSurfaces.some((surface) => (surface.python_tools ?? []).length > 0);
   const needsMcpTools = inlineSurfaces.some((surface) => (surface.mcp_tools ?? []).length > 0);
@@ -868,6 +868,7 @@ function buildNodeBody(
         graph: existingRef(subgraphName),
         ...inputMapField(entry.dto.input_map, atPath, warnings),
         ...outputVariablePathField(entry.dto.output_variable_path),
+        ...(entry.dto.separate_session ? { separate_session: true } : {}),
       };
     }
 
@@ -965,6 +966,7 @@ function buildKnowledgeRetrieverBody(
     query,
     ...(dto.rag_type === 'graph' && searchMethod != null ? { search_method: searchMethod } : {}),
     ...(Object.keys(searchConfigs).length > 0 ? { search_configs: searchConfigs } : {}),
+    ...(dto.continue_on_search_error ? { continue_on_search_error: true } : {}),
     ...inputMapField(dto.input_map, atPath, warnings),
     ...outputVariablePathField(dto.output_variable_path),
   };
@@ -1063,16 +1065,28 @@ function buildClassificationBody(
 ): YamlObject {
   const atPath = `flow.nodes.${name}`;
 
-  let llmRef: { existing: string };
-  if (dto.default_llm_config == null) {
+  // EpicStaff 1.7: a table on the organization's default model has no own config.
+  let model: YamlObject;
+  if (dto.use_default_llm_config) {
+    model = { use_default_llm_config: true };
+  } else if (dto.default_llm_config == null) {
     warnings.push(
-      `${atPath}.llm_config: the remote node has no default LLM config — replace the 'UNASSIGNED' placeholder before pushing`,
+      `${atPath}.llm_config: the remote node has no default LLM config — replace the 'UNASSIGNED' placeholder ` +
+        '(or use use_default_llm_config: true) before pushing',
     );
-    llmRef = existingRef('UNASSIGNED');
+    model = { llm_config: existingRef('UNASSIGNED') };
   } else {
-    llmRef = existingRef(
-      names.llmConfigs.get(dto.default_llm_config) ??
-        missingName(`llm config #${dto.default_llm_config}`, atPath, warnings),
+    model = {
+      llm_config: existingRef(
+        names.llmConfigs.get(dto.default_llm_config) ??
+          missingName(`llm config #${dto.default_llm_config}`, atPath, warnings),
+      ),
+    };
+  }
+  if (dto.fallback_llm_config != null) {
+    model.fallback_llm_config = existingRef(
+      names.llmConfigs.get(dto.fallback_llm_config) ??
+        missingName(`llm config #${dto.fallback_llm_config}`, atPath, warnings),
     );
   }
 
@@ -1112,7 +1126,7 @@ function buildClassificationBody(
   return {
     type: 'classification-decision-table',
     position,
-    llm_config: llmRef,
+    ...model,
     categories,
     ...(defaultTarget !== undefined ? { default_next_node: defaultTarget } : {}),
   };

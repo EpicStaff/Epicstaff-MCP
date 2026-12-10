@@ -68,6 +68,7 @@ ${edgesYaml}
       query: '{question}',
       search_method: null,
       search_configs: null,
+      continue_on_search_error: false,
     });
     expect(node?.output_variable_path).toBe('variables.docs');
     // The collection counts as used — no unused-entity warning.

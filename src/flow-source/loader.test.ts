@@ -33,7 +33,7 @@ describe('loadFlowDirectory', () => {
     // defaults applied
     const researcher = flow.agents['researcher']!;
     expect(researcher.max_iter).toBe(10);
-    expect(researcher.cache).toBe(true);
+    expect(researcher.prompt_caching_enabled).toBe(true);
     expect(researcher.max_retry_limit).toBe(2);
 
     // shorthand normalization: bare tool ref → {tool, mode: 'allow'}
@@ -43,9 +43,6 @@ describe('loadFlowDirectory', () => {
 
     // default_surfaces object form with default place
     expect(researcher.default_surfaces).toEqual([{ surface: 'web_research', place: 'all' }]);
-
-    // existing-ref passthrough
-    expect(researcher.fcm_llm_config).toEqual({ existing: 'org-default-fcm' });
   });
 
   it('deep-merges split files by top-level section', async () => {

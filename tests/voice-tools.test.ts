@@ -255,10 +255,9 @@ describe('voice tools (mock backend)', () => {
       status: 200,
       body: {
         agent_llm_config: null,
-        agent_fcm_llm_config: null,
-        project_manager_llm_config: null,
-        memory_llm_config: null,
-        memory_embedding_config: null,
+        flow_assistant_llm_config: null,
+        cdt_llm_config: null,
+        embedding_config: null,
         voice_llm_config: 40,
         transcription_llm_config: null,
       },
@@ -395,7 +394,8 @@ describe('voice tools (mock backend)', () => {
     account_sid: ACCOUNT_SID,
     auth_token_secret_id: 22,
     phone_number: '+15550001111',
-    webhook_trigger: { id: 3, path: 'voice', provider_type: 'ngrok', ngrok_config: null, localhost_config: null, live_url: 'https://x.ngrok.app/voice' },
+    voice_url: `https://es.example.com/voice/${CHANNEL_TOKEN}`,
+    voice_url_error: null,
   };
 
   it('create_voice_channel saves channel, then Twilio settings, then points the number at the channel', async () => {
@@ -410,7 +410,7 @@ describe('voice tools (mock backend)', () => {
       status: 200,
       body: { results: [{ sid: `PN${'b'.repeat(32)}`, phone_number: '+15550001111', friendly_name: 'Main', voice_url: null }] },
     });
-    route('POST /api/twilio/configure-webhook/', { status: 200, body: { webhook_url: `https://x.ngrok.app/voice/${CHANNEL_TOKEN}` } });
+    route('POST /api/twilio/configure-webhook/', { status: 200, body: { webhook_url: `https://es.example.com/voice/${CHANNEL_TOKEN}` } });
     route('GET /api/realtime-channels/50/', { status: 200, body: channelRow(twilioRow) });
 
     const result = await call('create_voice_channel', {
@@ -419,7 +419,6 @@ describe('voice tools (mock backend)', () => {
       account_sid: ACCOUNT_SID,
       auth_token_env: 'TWILIO_TEST_TOKEN',
       phone_number: '+15550001111',
-      webhook_trigger: 3,
     });
 
     expect(result.isError, result.text).toBe(false);
@@ -434,7 +433,6 @@ describe('voice tools (mock backend)', () => {
       account_sid: ACCOUNT_SID,
       auth_token_secret_id: 22,
       phone_number: '+15550001111',
-      webhook_trigger: 3,
     });
     const phoneLookup = requests('GET', '/api/twilio-channels/phone-numbers/')[0]!;
     expect(phoneLookup.query.get('sid')).toBe(ACCOUNT_SID);
@@ -443,11 +441,11 @@ describe('voice tools (mock backend)', () => {
       phone_sid: `PN${'b'.repeat(32)}`,
       channel_token: CHANNEL_TOKEN,
     });
-    expect(result.body.data.webhook).toEqual({ configured: true, webhook_url: 'https://x.ngrok.app/voice/<channel token>' });
+    expect(result.body.data.webhook).toEqual({ configured: true, webhook_url: 'https://es.example.com/voice/<channel token>' });
     expect(result.body.data.channel).toMatchObject({
       id: 50,
       agent: { id: 7, name: 'Concierge' },
-      twilio: { phone_number: '+15550001111', has_auth_token: true, webhook_trigger: { id: 3, live_url: 'https://x.ngrok.app/voice' } },
+      twilio: { phone_number: '+15550001111', has_auth_token: true, voice_url: 'https://es.example.com/voice/<channel token>' },
     });
     expect(result.text).not.toContain(CHANNEL_TOKEN);
     expect(result.text).not.toContain(TWILIO_TOKEN_VALUE);
@@ -458,18 +456,18 @@ describe('voice tools (mock backend)', () => {
     route('POST /api/realtime-channels/', { status: 201, body: channelRow(null) });
     route('POST /api/twilio-channels/', {
       status: 400,
-      body: { errors: [{ field: 'webhook_trigger', reason: 'Localhost webhook provider is not reachable by Twilio.' }] },
+      body: { type: 'client_error', errors: [{ code: 'invalid', detail: 'Not a number of this account.', attr: 'phone_number' }] },
     });
 
     const { isError, body } = await call('create_voice_channel', {
       name: 'Hotline',
       account_sid: ACCOUNT_SID,
       auth_token_secret: 'twilio-token',
-      webhook_trigger: 4,
+      phone_number: '+15559999999',
     });
 
     expect(isError).toBe(true);
-    expect(body.error).toMatch(/was created \(id 50\).*Localhost webhook provider.*update_voice_channel\(channel: 50/);
+    expect(body.error).toMatch(/was created \(id 50\).*phone_number: Not a number of this account.*update_voice_channel\(channel: 50/);
   });
 
   it('create_voice_channel refuses an agent without voice settings before creating anything', async () => {
@@ -519,9 +517,8 @@ describe('voice tools (mock backend)', () => {
       account_sid: ACCOUNT_SID,
       auth_token_secret_id: 22,
       phone_number: null,
-      webhook_trigger: null,
     });
-    expect(body.data.warnings).toEqual([expect.stringMatching(/needs a phone number, a webhook trigger/)]);
+    expect(body.data.warnings).toEqual([expect.stringMatching(/needs a phone number and an auth token/)]);
   });
 
   it('update_voice_channel configure_webhook: true re-points the number without other changes', async () => {
@@ -532,14 +529,30 @@ describe('voice tools (mock backend)', () => {
       status: 200,
       body: { results: [{ sid: `PN${'c'.repeat(32)}`, phone_number: '+15550001111', friendly_name: 'Main', voice_url: null }] },
     });
-    route('POST /api/twilio/configure-webhook/', { status: 200, body: { webhook_url: `https://y.ngrok.app/voice/${CHANNEL_TOKEN}` } });
+    route('POST /api/twilio/configure-webhook/', { status: 200, body: { webhook_url: `https://y.example.com/voice/${CHANNEL_TOKEN}` } });
 
     const { isError, body } = await call('update_voice_channel', { channel: 50, configure_webhook: true });
 
     expect(isError, JSON.stringify(body)).toBe(false);
     expect(requests('POST', '/api/twilio/configure-webhook/')[0]?.body).toEqual({ phone_sid: `PN${'c'.repeat(32)}`, channel_token: CHANNEL_TOKEN });
     expect(received.filter((request) => request.method === 'PATCH')).toHaveLength(0);
-    expect(body.data.webhook).toEqual({ configured: true, webhook_url: 'https://y.ngrok.app/voice/<channel token>' });
+    expect(body.data.webhook).toEqual({ configured: true, webhook_url: 'https://y.example.com/voice/<channel token>' });
+  });
+
+  it('update_voice_channel does not configure the webhook when EpicStaff has no public https address', async () => {
+    const unreachable = { ...twilioRow, voice_url: `http://localhost/voice/${CHANNEL_TOKEN}`, voice_url_error: 'Twilio needs a public https address.' };
+    route('GET /api/realtime-channels/', { status: 200, body: page([channelRow(unreachable)]) });
+    route('GET /api/realtime-channels/50/', { status: 200, body: channelRow(unreachable) });
+    route('GET /api/agent-definitions/', { status: 200, body: page([{ id: 7, name: 'Concierge' }]) });
+
+    const { isError, body } = await call('update_voice_channel', { channel: 50, configure_webhook: true });
+
+    expect(isError, JSON.stringify(body)).toBe(false);
+    expect(requests('POST', '/api/twilio/configure-webhook/')).toHaveLength(0);
+    expect(body.data.webhook).toEqual({ configured: false });
+    expect(body.data.warnings).toEqual(['The Twilio webhook was not configured: Twilio needs a public https address.']);
+    expect(body.data.channel.twilio).toMatchObject({ voice_url: 'http://localhost/voice/<channel token>', voice_url_error: 'Twilio needs a public https address.' });
+    expect(JSON.stringify(body)).not.toContain(CHANNEL_TOKEN);
   });
 
   it('delete_voice_channel bins the channel and points at the recycle bin', async () => {

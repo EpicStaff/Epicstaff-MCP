@@ -128,13 +128,24 @@ class MockBackend {
         status: 200,
         body: [{ id: 55, custom_name: 'org-default-fcm', model: 10 }, ...(this.rows.get('llm-configs') ?? [])],
       };
+    // Mirrors EpicStaff 1.7: a stored python tool connection has an id and what the editor set on it.
+    const fetchedSurface = /^GET \/api\/surfaces\/(\d+)\/$/.exec(key);
+    if (fetchedSurface) {
+      const row = (this.rows.get('surfaces') ?? []).find((candidate) => candidate.id === Number(fetchedSurface[1]));
+      if (!row) return { status: 404, body: { detail: 'Not found.' } };
+      const tools = (row.python_tools ?? []) as Array<Record<string, unknown>>;
+      return {
+        status: 200,
+        body: { ...row, python_tools: tools.map((tool, index) => ({ id: 900 + index, name: 'Edited in UI', description: '', settings: { key: 'v' }, ...tool })) },
+      };
+    }
     const listed = /^GET \/api\/(python-code-tool|surfaces|agent-definitions)\/$/.exec(key);
     if (listed) return { status: 200, body: this.rows.get(listed[1]!) ?? [] };
     if (key === 'GET /api/embedding-configs/')
       return { status: 200, body: [{ id: 71, custom_name: 'default-embedder', model: 20 }] };
-    // Mirrors DefaultModelsSerializer: the org default embedder is memory_embedding_config.
+    // Mirrors DefaultModelsSerializer: the org default embedder is embedding_config.
     if (key === 'GET /api/default-models/')
-      return { status: 200, body: { agent_llm_config: null, memory_embedding_config: 71 } };
+      return { status: 200, body: { agent_llm_config: null, embedding_config: 71 } };
 
     // collection listing — used by the reuse-before-create idempotency guard.
     if (key === 'GET /api/source-collections/') return { status: 200, body: { results: this.collections } };
@@ -480,9 +491,9 @@ describe('push pipeline (mock backend)', () => {
   it('first push creates the whole dependency tree in order, then the graph', async () => {
     const { entityResult, graphResult } = await pushOnce();
 
-    // Entity actions: existing FCM resolved, everything else created.
+    // Entity actions: everything created (the fixture references no existing entity).
     const byAction = Object.groupBy(entityResult.actions, (action) => action.action);
-    expect(byAction['resolved-existing']?.map((a) => a.key)).toEqual(['llm_configs.existing:org-default-fcm']);
+    expect(byAction['resolved-existing']).toBeUndefined();
     expect(byAction.created?.length).toBe(5); // llm default, python tool, collection, surface, agent
 
     // Creation order respects the dependency chain.
@@ -508,11 +519,12 @@ describe('push pipeline (mock backend)', () => {
     const agentCreate = backend.received.find((r) => r.path === '/api/agent-definitions/' && r.method === 'POST')!;
     const agentBody = agentCreate.body as {
       llm_config: number;
-      fcm_llm_config: number;
+      prompt_caching_enabled: boolean;
       default_surfaces: Array<{ surface: number; place: string }>;
     };
     expect(typeof agentBody.llm_config).toBe('number');
-    expect(agentBody.fcm_llm_config).toBe(55); // the existing config
+    expect(agentBody.prompt_caching_enabled).toBe(true);
+    expect(agentCreate.body).not.toHaveProperty('use_default_llm_config');
     expect(typeof agentBody.default_surfaces[0]!.surface).toBe('number');
     // The backend refuses the old single `instructions` text: it travels as one named document.
     expect(agentCreate.body).not.toHaveProperty('instructions');
@@ -1025,7 +1037,7 @@ describe('push pipeline (mock backend)', () => {
         (error: unknown) => error as Error,
       );
       expect(failure?.message).toContain(`es-mcp:${OPENAI_ENV}`);
-      expect(failure?.message).toContain('immutable');
+      expect(failure?.message).toContain('update_secret');
       expect(failure?.message).not.toContain('sk-test-rotated-99999999');
       expect(failure?.message).not.toContain(OPENAI_VALUE);
     });
@@ -1180,6 +1192,11 @@ describe('push pipeline (mock backend)', () => {
     expect(byKey.get('agents.researcher')).toBe('updated');
     expect(byKey.get('surfaces.web_research')).toBe('updated');
     expect(backend.received.filter((r) => r.method === 'POST' && /agent-definitions|surfaces|llm-configs/.test(r.path)).length).toBe(postsBefore);
+    // The update keeps the existing tool connection (id, name, settings) instead of recreating it.
+    const surfaceUpdate = backend.received.find((r) => (r.method === 'PUT' || r.method === 'PATCH') && /^\/api\/surfaces\/\d+\/$/.test(r.path))!;
+    expect((surfaceUpdate.body as { python_tools: unknown[] }).python_tools).toEqual([
+      expect.objectContaining({ id: 900, name: 'Edited in UI', settings: { key: 'v' }, mode: 'allow' }),
+    ]);
   });
 
   describe('a lockfile pointing at a graph that is not this flow', () => {

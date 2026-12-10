@@ -28,10 +28,12 @@ export interface AgentDefinition extends AuthorshipFields {
   instruction_list: AgentInstruction[];
   /** Read-only: every `instruction_list` content joined by a blank line, compiled by the backend. */
   instructions: string;
+  /** Null while use_default_llm_config is on. */
   llm_config: number | null;
+  /** EpicStaff 1.7: run with the organization's default agent model, resolved when a run starts. */
+  use_default_llm_config: boolean;
   /** Used instead of llm_config when the primary fails with a transient error; must differ from it. */
   fallback_llm_config: number | null;
-  fcm_llm_config: number | null;
   default_surfaces: AgentDefaultSurface[];
   metadata: Record<string, unknown>;
   /** Agent group (an `agent-labels/` id); null = ungrouped. */
@@ -39,7 +41,8 @@ export interface AgentDefinition extends AuthorshipFields {
   max_iter: number;
   max_rpm: number;
   max_execution_time: number;
-  cache: boolean;
+  /** EpicStaff 1.7: prompt-cache markers on Claude models that take them. */
+  prompt_caching_enabled: boolean;
   max_retry_limit: number;
   default_temperature: number | null;
   /** Read-only creation time; null for agents created before it was recorded. */
@@ -54,16 +57,17 @@ export interface CreateAgentDefinitionRequest {
   name: string;
   instruction_list?: AgentInstruction[];
   description?: string;
+  /** A non-null llm_config turns use_default_llm_config off; sending both is a 400. */
   llm_config?: number | null;
+  use_default_llm_config?: boolean;
   fallback_llm_config?: number | null;
-  fcm_llm_config?: number | null;
   default_surfaces?: AgentDefaultSurface[];
   metadata?: Record<string, unknown>;
   group?: number | null;
   max_iter?: number;
   max_rpm?: number;
   max_execution_time?: number;
-  cache?: boolean;
+  prompt_caching_enabled?: boolean;
   max_retry_limit?: number;
   default_temperature?: number | null;
 }

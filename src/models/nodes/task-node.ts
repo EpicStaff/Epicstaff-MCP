@@ -5,9 +5,10 @@
 
 import type { AuthorshipFields, NumberedNodeDto } from '../authorship.js';
 import type { NodeDtoMetadata } from '../graph.js';
+import type { PythonToolConnection } from '../tool-connections.js';
 
 /** Write-shape entries used by `InlineSurface`'s tool/storage/knowledge lists. */
-export interface InlineSurfacePythonTool {
+export interface InlineSurfacePythonTool extends PythonToolConnection {
   python_tool: number;
   mode: string;
 }

@@ -9,35 +9,29 @@ import type { NodeDtoMetadata } from '../graph.js';
 import type { CustomPythonCode, GetPythonCodeDto } from './python-node.js';
 import type { StorageGrantFields } from './storage-grants.js';
 
-export type WebhookProviderType = 'ngrok' | 'localhost';
-
-export interface NgrokConfigInline {
-  name: string;
-  auth_token_secret_id: number | null;
-  domain: string | null;
-  region: 'us' | 'eu' | 'ap';
-}
-
-export interface LocalhostConfigInline {
-  name: string;
-  domain?: string | null;
-}
-
-export type WebhookTriggerAuthKind = 'webhook' | 'telegram' | 'twilio';
+export type WebhookTriggerAuthKind = 'webhook' | 'telegram';
 
 export interface WebhookTriggerAuth {
   kind: WebhookTriggerAuthKind;
   secret_tail: string | null;
 }
 
-/** A `webhook-triggers/` row (WebhookTriggerNestedSerializer). */
+/**
+ * A `webhook-triggers/` row (WebhookTriggerNestedSerializer). EpicStaff 1.7 removed the ngrok / localhost
+ * providers (EST-5136): the URL is built from the server's public base URL and the trigger's `public_id`.
+ */
 export interface WebhookTriggerModel {
   id?: number;
   path: string;
-  provider_type: WebhookProviderType | null;
-  ngrok_config: NgrokConfigInline | null;
-  localhost_config: LocalhostConfigInline | null;
-  live_url?: string | null;
+  /** Read-only; the public URL carries it. */
+  public_id?: string;
+  /** Read-only: the trigger still also answers on its old path-based URL. */
+  legacy_path_route?: boolean;
+  /** `any` (default) or `list` = only senders inside allowed_source_cidrs (the secret is still required). */
+  source_mode?: 'any' | 'list';
+  allowed_source_cidrs?: string[];
+  /** Online (default) or offline — an offline trigger's URLs answer 404 and start no flow. */
+  is_enabled?: boolean;
   auth_kind?: WebhookTriggerAuthKind;
   auth_secret_id?: number | null;
   auth?: WebhookTriggerAuth | null;
