@@ -29266,7 +29266,7 @@ var AuthService = class {
 };
 
 // src/version.ts
-var PLUGIN_VERSION = "1.7.0";
+var PLUGIN_VERSION = "1.8.0";
 
 // src/http/compatibility.ts
 var RELEASE_LINE = /^v?(\d+)\.(\d+)(?:\.|$)/;
@@ -29652,6 +29652,10 @@ var GraphsApi = class {
   /** `copyGraph`: a new flow with the source's nodes and edges, under `name`. */
   async copy(graphId, name) {
     return this.client.post(`graphs/${graphId}/copy/`, { body: { name } });
+  }
+  /** Members a Human approval node may name (at most 50); needs flow update + use and membership read. */
+  async approverCandidates(graphId, search) {
+    return this.client.get(`graphs/${graphId}/approver-candidates/`, { query: { search } });
   }
   /** `getSubflowUsage`: the flows that embed this one as a subflow. */
   async subflowUsage(graphId) {
@@ -30274,11 +30278,10 @@ var agentDefinitionSchema = external_exports.strictObject({
   max_iter: external_exports.number().int().positive().default(25).describe("Maximum reasoning/tool-call iterations per run."),
   max_rpm: external_exports.number().int().positive().optional().describe("Maximum LLM requests per minute. Unlimited when omitted."),
   max_execution_time: external_exports.number().int().positive().optional().describe("Maximum execution time per run, in seconds. Unlimited when omitted."),
-  prompt_caching_enabled: external_exports.boolean().optional().describe(
-    "Send prompt-cache markers on Claude models that take them (the backend turns it off for other models). The first call of a prompt costs 25% more on input, repeats within 5 minutes 5\u201310%. Default off."
-  ),
+  /** Moved to the LLM config in EpicStaff 1.8 — parsed loosely so the compiler can warn instead of refusing. */
+  prompt_caching_enabled: external_exports.unknown().optional().describe("Removed in EpicStaff 1.8, ignored with a warning: set params: { cache_control: true } on the LLM config."),
   /** Removed in EpicStaff 1.7 — parsed loosely so the compiler can warn instead of refusing an older source. */
-  cache: external_exports.unknown().optional().describe(`${REMOVED_IN_1_7} (tool-result caching; see prompt_caching_enabled).`),
+  cache: external_exports.unknown().optional().describe(`${REMOVED_IN_1_7} (tool-result caching).`),
   max_retry_limit: external_exports.number().int().nonnegative().default(2).describe("Maximum retries when an LLM call fails."),
   default_surfaces: external_exports.array(defaultSurfaceEntrySchema).default([]).describe("Surfaces assigned to this agent by default, per usage place."),
   metadata: external_exports.record(external_exports.string(), external_exports.unknown()).default({}).describe("Free-form metadata stored with the agent definition.")
@@ -30292,6 +30295,16 @@ var agentDefinitionSchema = external_exports.strictObject({
   }
 }).describe("One AgentDefinition, keyed by its symbolic name.");
 var agentsSectionSchema = external_exports.record(symbolicNameSchema, agentDefinitionSchema).default({}).describe("Agent definitions, keyed by symbolic name.");
+
+// src/models/nodes/human-approval-node.ts
+var APPROVAL_RESPONSE_TYPES = ["boolean", "choices", "text"];
+var APPROVAL_OUTCOMES = ["approved", "rejected", "answered", "timeout"];
+function outcomesOfForm(responseType, timeoutEnabled) {
+  return [
+    ...responseType === "boolean" ? ["approved", "rejected"] : ["answered"],
+    ...timeoutEnabled ? ["timeout"] : []
+  ];
+}
 
 // src/flow-source/schema/surfaces.ts
 var toolModeSchema = external_exports.enum(["allow", "deny"]).describe('Tool permission: "deny" always wins over "allow" when surfaces are combined.');
@@ -30454,7 +30467,7 @@ var telegramTriggerNodeSchema = external_exports.strictObject({
   type: external_exports.literal("telegram-trigger"),
   position: positionField,
   bot_token_env: credentialEnvName(
-    'Environment variable holding the Telegram bot token. The token never lives in flow source: on push it is stored as an org Secret (named "es-mcp:<ENV>") and the node references that secret. EPICSTAFF_* / ES_MCP_* names are rejected.'
+    'Environment variable holding the Telegram bot token. The token never lives in flow source: on push it is stored as an org Secret (named "es-mcp.<ENV>") and the node references that secret. EPICSTAFF_* / ES_MCP_* names are rejected.'
   ).optional(),
   output_variable_path: outputVariablePathField
 });
@@ -30540,6 +30553,25 @@ var keyValueNodeSchema = external_exports.strictObject({
   mode: external_exports.enum(["read", "write", "delete"]).default("read").describe("What the node does with its entries."),
   entries: external_exports.array(keyValueEntrySchema).default([]).describe("Keys to read / write / delete (at most 500).")
 });
+var humanApprovalNodeSchema = external_exports.strictObject({
+  type: external_exports.literal("human-approval"),
+  position: positionField,
+  message: external_exports.string().min(1).max(5e3).describe("What the approver reads. {name} placeholders are filled from this node's input_map keys."),
+  approvers: external_exports.array(external_exports.union([external_exports.string().email(), external_exports.number().int().positive()])).max(20).default([]).describe(
+    'Active members of the organization, by email (or user id); the first answer decides. With none the run does not pause: it takes the approved / answered route with status "skipped".'
+  ),
+  response_type: external_exports.enum(APPROVAL_RESPONSE_TYPES).default("boolean").describe("boolean = approve or reject; choices = pick from choices; text = a written answer."),
+  choices: external_exports.array(external_exports.string().trim().min(1).max(200)).max(20).default([]).describe("response_type choices only: 2\u201320 different options."),
+  allow_multiple_choices: external_exports.boolean().default(false).describe("response_type choices only: several options may be picked."),
+  allow_other_answer: external_exports.boolean().default(false).describe("response_type choices only: a written answer is accepted too."),
+  timeout_seconds: external_exports.number().int().min(60).max(2592e3).optional().describe("Stop waiting after this long (1 minute \u2013 30 days) and take timeout_next_node. Omit to wait without limit."),
+  approved_next_node: symbolicNameSchema.optional().describe("response_type boolean: where an approval goes. Omitted = the flow ends."),
+  rejected_next_node: symbolicNameSchema.optional().describe("response_type boolean: where a rejection goes. Omitted = the flow ends."),
+  answered_next_node: symbolicNameSchema.optional().describe("response_type choices / text: where an answer goes. Omitted = the flow ends."),
+  timeout_next_node: symbolicNameSchema.optional().describe("Where the flow goes after timeout_seconds without an answer. Omitted = the flow ends."),
+  input_map: inputMapField,
+  output_variable_path: outputVariablePathField
+});
 var forbiddenLlmNodeSchema = external_exports.object({ type: external_exports.literal("llm") }).passthrough();
 var forbiddenCodeAgentNodeSchema = external_exports.object({ type: external_exports.literal("code-agent") }).passthrough();
 var forbiddenCrewNodeSchema = external_exports.object({ type: external_exports.literal("crew") }).passthrough();
@@ -30560,6 +30592,7 @@ var nodeSchema = external_exports.discriminatedUnion("type", [
   audioToTextNodeSchema,
   knowledgeRetrieverNodeSchema,
   keyValueNodeSchema,
+  humanApprovalNodeSchema,
   forbiddenLlmNodeSchema,
   forbiddenCodeAgentNodeSchema,
   forbiddenCrewNodeSchema
@@ -30651,7 +30684,7 @@ var llmParamsSchema = external_exports.record(external_exports.string(), externa
     context.addIssue({ code: external_exports.ZodIssueCode.custom, path: ["temperature"], message: "temperature must be between 0 and 2" });
   }
 }).default({}).describe(
-  "Extra settings: model settings the model takes (top_p, seed, stop, reasoning_effort, top_k, \u2026; the backend refuses one the model does not support) and the config fields timeout, context_window \u2265 1000, extra_headers, input_cost_per_token / output_cost_per_token, is_visible."
+  "Extra settings: model settings the model takes (top_p, seed, stop, reasoning_effort, top_k, cache_control: true for prompt caching on models that offer it, \u2026; the backend refuses one the model does not support) and the config fields timeout, context_window \u2265 1000, extra_headers, input_cost_per_token / output_cost_per_token (both together), cache_read_cost_per_token / cache_write_cost_per_token (need the two base prices), is_visible."
 );
 var llmConfigSchema = external_exports.strictObject({
   model: external_exports.string().min(1).describe('Model name, e.g. "gpt-4o" or "claude-sonnet-4".'),
@@ -30668,7 +30701,7 @@ var llmConfigSchema = external_exports.strictObject({
     'Other connection fields the provider declares, e.g. azure { api_version, deployment_id }, bedrock { aws_region_name }, vertex_ai { vertex_project, vertex_location }. A secret field takes an "epicstaff_secret(<org secret name>)" marker, never the value. On an existing config these replace its connection fields.'
   ),
   api_key_env: credentialEnvName(
-    'Name of the environment variable that holds the provider API key. The key value itself never lives in flow source: on push it is stored as an org Secret (named "es-mcp:<ENV>") and the LLM config references that secret. EPICSTAFF_* / ES_MCP_* names are rejected.'
+    'Name of the environment variable that holds the provider API key. The key value itself never lives in flow source: on push it is stored as an org Secret (named "es-mcp.<ENV>") and the LLM config references that secret. EPICSTAFF_* / ES_MCP_* names are rejected.'
   ).optional(),
   params: llmParamsSchema
 }).describe(
@@ -31246,6 +31279,13 @@ function resolveFlow(source) {
         resolveEntity(node.collection, "knowledge", `${basePath}.collection`);
         break;
       }
+      case "human-approval": {
+        for (const outcome of APPROVAL_OUTCOMES) {
+          const target = node[`${outcome}_next_node`];
+          if (target !== void 0) resolveNodeName(target, `${basePath}.${outcome}_next_node`);
+        }
+        break;
+      }
       default:
         break;
     }
@@ -31550,6 +31590,11 @@ function buildAncestors(source) {
     } else if (node.type === "classification-decision-table") {
       for (const category of node.categories) add(name, category.next_node);
       if (node.default_next_node) add(name, node.default_next_node);
+    } else if (node.type === "human-approval") {
+      for (const outcome of APPROVAL_OUTCOMES) {
+        const target = node[`${outcome}_next_node`];
+        if (target !== void 0) add(name, target);
+      }
     }
   }
   const ancestors = /* @__PURE__ */ new Map();
@@ -31771,10 +31816,11 @@ function normalizeCdtSectionColor(color) {
   const match = CDT_SECTION_COLOR_HEXES.find((hex) => hex.toLowerCase() === trimmed.toLowerCase());
   return match ?? trimmed.toUpperCase();
 }
-function systemOnePromptFields(config2) {
+function decisionPromptFields(config2) {
+  const decisionConfig = config2.decision_config !== void 0 ? config2.decision_config : config2.system_one_config;
   return {
-    ...config2.kind !== void 0 ? { kind: config2.kind } : {},
-    ...config2.system_one_config !== void 0 ? { system_one_config: config2.system_one_config } : {},
+    ...config2.kind !== void 0 ? { kind: config2.kind === "system_one" ? "decision" : config2.kind } : {},
+    ...decisionConfig !== void 0 ? { decision_config: decisionConfig } : {},
     ...config2.questions !== void 0 ? { questions: config2.questions } : {},
     ...config2.input_map !== void 0 ? { input_map: config2.input_map } : {}
   };
@@ -32113,6 +32159,20 @@ function toKeyValueComparable(node) {
     metadata: toNodeMetadata(node)
   };
 }
+function toHumanApprovalComparable(node, allNodes) {
+  const { routes, approver_user_ids, ...settings } = node.data;
+  const resolveRef = (uuid2) => uuid2 === null ? null : allNodes.find((candidate) => candidate.id === uuid2)?.backendId ?? `temp:${uuid2}`;
+  return {
+    node_name: node.node_name,
+    input_map: node.input_map || {},
+    output_variable_path: node.output_variable_path || null,
+    ...settings,
+    // A set on the backend: the order carries no meaning.
+    approver_user_ids: [...approver_user_ids].sort(),
+    routes: Object.fromEntries(APPROVAL_OUTCOMES.map((outcome) => [outcome, resolveRef(routes[outcome] ?? null)])),
+    metadata: toNodeMetadata(node)
+  };
+}
 function toCdtComparable(node, allNodes) {
   const tableData = node.data?.table;
   const resolveRef = (uuid2) => {
@@ -32146,7 +32206,7 @@ function toCdtComparable(node, allNodes) {
       output_schema: config2.output_schema ?? null,
       result_variable: config2.result_variable ?? "",
       variable_mappings: config2.variable_mappings ?? {},
-      ...systemOnePromptFields(config2)
+      ...decisionPromptFields(config2)
     })),
     default_llm_config: tableData?.default_llm_config ?? null,
     use_default_llm_config: tableData?.use_default_llm_config ?? false,
@@ -32258,16 +32318,26 @@ function getNodeDiff(previous, current) {
       nodesByType(previous.nodes, "key-value"),
       nodesByType(current.nodes, "key-value"),
       toKeyValueComparable
+    ),
+    humanApprovalNodes: diffNodesByBackendId(
+      nodesByType(previous.nodes, "human-approval"),
+      nodesByType(current.nodes, "human-approval"),
+      (node) => toHumanApprovalComparable(node, refNodes)
     )
   };
 }
+var ROUTED_NODE_TYPES = /* @__PURE__ */ new Set([
+  "decision-table",
+  "classification-decision-table",
+  "human-approval"
+]);
 function getPlainConnections(state) {
   const nodeById = new Map(state.nodes.map((node) => [node.id, node]));
   return state.edges.filter((edge) => {
     const source = nodeById.get(edge.sourceNodeId);
     const target = nodeById.get(edge.targetNodeId);
     if (!source || !target) return false;
-    if (source.type === "decision-table" || source.type === "classification-decision-table") return false;
+    if (ROUTED_NODE_TYPES.has(source.type)) return false;
     return true;
   });
 }
@@ -32394,6 +32464,11 @@ function applySaveResponse(desired, remote, response) {
     existingIdsByType("knowledge-retriever")
   );
   mapByNewIds(nodeDiff.keyValueNodes.toCreate, response.key_value_node_list ?? [], existingIdsByType("key-value"));
+  mapByNewIds(
+    nodeDiff.humanApprovalNodes.toCreate,
+    response.human_approval_node_list ?? [],
+    existingIdsByType("human-approval")
+  );
   return mapping;
 }
 
@@ -32455,7 +32530,8 @@ var LAYOUT_NODE_TYPES = {
   AUDIO_TO_TEXT: "audio-to-text-node",
   SCHEDULE_TRIGGER: "schedule-trigger",
   KNOWLEDGE_RETRIEVER: "knowledge-retriever",
-  KEY_VALUE: "key-value"
+  KEY_VALUE: "key-value",
+  HUMAN_APPROVAL: "human-approval"
 };
 var GRID_CELL_SIZE = 20;
 var HORIZONTAL_GAP = 360;
@@ -32476,6 +32552,8 @@ function getPortSortKey(portRole) {
     if (m) return parseInt(m[1], 10);
     return 9999;
   }
+  if (portRole === "human-approval-rejected") return 1;
+  if (portRole === "human-approval-timeout") return 2;
   if (portRole === "decision-default") return 1e5;
   if (portRole === "decision-error") return 100001;
   return 0;
@@ -32766,9 +32844,13 @@ function isBuiltinToolRef(value) {
 function isStorageFileRef(value) {
   return typeof value === "object" && value !== null && typeof value.$storageFile === "string";
 }
-var SECRET_NAME_PREFIX = "es-mcp:";
+var SECRET_NAME_PREFIX = "es-mcp.";
+var LEGACY_SECRET_NAME_PREFIX = "es-mcp:";
 function secretName(envName) {
   return `${SECRET_NAME_PREFIX}${envName}`;
+}
+function legacySecretName(envName) {
+  return `${LEGACY_SECRET_NAME_PREFIX}${envName}`;
 }
 
 // src/compiler/emit.ts
@@ -32789,7 +32871,8 @@ var NODE_COLORS = {
   // frontend NodeType.TABLE
   "classification-decision-table": "#2a5bd7",
   "knowledge-retriever": "#D9D9DE",
-  "key-value": "#14B8A6"
+  "key-value": "#14B8A6",
+  "human-approval": "#F43F5E"
 };
 var NODE_ICONS = {
   start: "ti ti-player-play-filled",
@@ -32807,7 +32890,8 @@ var NODE_ICONS = {
   "decision-table": "ti ti-table",
   "classification-decision-table": "ti ti-table-options",
   "knowledge-retriever": "ti ti-books",
-  "key-value": "ti ti-database"
+  "key-value": "ti ti-database",
+  "human-approval": "ti ti-user-check"
 };
 var DEFAULT_NODE_SIZE = { width: 320, height: 80 };
 var NODE_SIZES = {
@@ -32831,7 +32915,8 @@ var LAYOUT_TYPE_BY_NODE_TYPE = {
   // 'table' — enum value differs
   "classification-decision-table": LAYOUT_NODE_TYPES.CLASSIFICATION_TABLE,
   "knowledge-retriever": LAYOUT_NODE_TYPES.KNOWLEDGE_RETRIEVER,
-  "key-value": LAYOUT_NODE_TYPES.KEY_VALUE
+  "key-value": LAYOUT_NODE_TYPES.KEY_VALUE,
+  "human-approval": LAYOUT_NODE_TYPES.HUMAN_APPROVAL
 };
 var RefRegistry = class {
   existingBySection = /* @__PURE__ */ new Map();
@@ -32930,6 +33015,8 @@ var LLM_CONFIG_COLUMNS = /* @__PURE__ */ new Set([
   "extra_headers",
   "input_cost_per_token",
   "output_cost_per_token",
+  "cache_read_cost_per_token",
+  "cache_write_cost_per_token",
   "is_visible"
 ]);
 function buildLlmConfigPlans(source, registry2) {
@@ -33106,12 +33193,16 @@ function buildSurfacePlans(source, registry2) {
 }
 function buildAgentPlans(source, registry2, diagnostics) {
   return Object.entries(source.agents).map(([name, agent]) => {
-    for (const removed of ["cache", "fcm_llm_config"]) {
+    for (const [removed, hint] of [
+      ["cache", "."],
+      ["fcm_llm_config", "."],
+      ["prompt_caching_enabled", ". Prompt caching is a setting of the LLM config now: params: { cache_control: true }."]
+    ]) {
       if (agent[removed] !== void 0) {
         diagnostics.push(
           makeWarning(
             `agents.${name}.${removed}`,
-            `EpicStaff 1.7 removed \`${removed}\` \u2014 it is NOT sent; delete it from the source` + (removed === "cache" ? " (prompt_caching_enabled is a different, Claude-only setting)." : ".")
+            `EpicStaff no longer has \`${removed}\` on agents \u2014 it is NOT sent; delete it from the source${hint}`
           )
         );
       }
@@ -33131,7 +33222,6 @@ function buildAgentPlans(source, registry2, diagnostics) {
       max_iter: agent.max_iter,
       ...agent.max_rpm !== void 0 ? { max_rpm: agent.max_rpm } : {},
       ...agent.max_execution_time !== void 0 ? { max_execution_time: agent.max_execution_time } : {},
-      ...agent.prompt_caching_enabled !== void 0 ? { prompt_caching_enabled: agent.prompt_caching_enabled } : {},
       max_retry_limit: agent.max_retry_limit
     });
   });
@@ -33519,6 +33609,35 @@ Expected output: ${node.expected_output}` : node.task;
           }
         });
         break;
+      case "human-approval": {
+        const routes = {};
+        for (const outcome of APPROVAL_OUTCOMES) {
+          const target = node[`${outcome}_next_node`];
+          if (target === void 0) continue;
+          routes[outcome] = uuidOf(target);
+          pushEdge({
+            sourceNodeId: uuid2,
+            targetNodeId: uuidOf(target),
+            sourcePortId: `${uuid2}_human-approval-${outcome}`
+          });
+        }
+        nodes.push({
+          ...base,
+          type: "human-approval",
+          data: {
+            message: node.message,
+            approver_user_ids: node.approvers,
+            response_type: node.response_type,
+            choices: node.choices,
+            allow_multiple_choices: node.allow_multiple_choices,
+            allow_other_answer: node.allow_other_answer,
+            timeout_enabled: node.timeout_seconds !== void 0,
+            timeout_seconds: node.timeout_seconds ?? null,
+            routes
+          }
+        });
+        break;
+      }
       default: {
         invariant(false, `unhandled node type '${node.type}'`);
       }
@@ -33753,6 +33872,7 @@ function validateFlow(source, resolved) {
   validateKnowledgeRetrieverNodes(source, diagnostics);
   validateClassificationModels(source, diagnostics);
   validateKeyValueNodes(source, diagnostics);
+  validateHumanApprovalNodes(source, diagnostics);
   validateTemplates(source, diagnostics);
   validateUnusedEntities(source, resolved, diagnostics);
   return diagnostics;
@@ -33775,6 +33895,8 @@ Expected output: ${node.expected_output}` : node.task
       node.tasks.forEach((task, index) => check2(`${nodePath}.tasks[${index}].instructions`, task.instructions));
     } else if (node.type === "knowledge-retriever") {
       check2(`${nodePath}.query`, node.query);
+    } else if (node.type === "human-approval") {
+      check2(`${nodePath}.message`, node.message);
     }
   }
 }
@@ -33844,6 +33966,46 @@ function validateKnowledgeRetrieverNodes(source, diagnostics) {
   }
 }
 var PULL_PLACEHOLDER_NAMES = /* @__PURE__ */ new Set(["UNRESOLVED", "UNASSIGNED"]);
+function validateHumanApprovalNodes(source, diagnostics) {
+  for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
+    if (node.type !== "human-approval") continue;
+    const nodePath = `flow.nodes.${nodeName}`;
+    const error2 = (field, message) => diagnostics.push(makeError(`${nodePath}.${field}`, message));
+    if (node.response_type === "choices") {
+      if (node.choices.length < 2) error2("choices", "response_type choices needs at least 2 options");
+      if (new Set(node.choices.map((choice) => choice.toLowerCase())).size < node.choices.length) {
+        error2("choices", "options must be different (upper / lower case does not count)");
+      }
+    } else {
+      for (const field of ["choices", "allow_multiple_choices", "allow_other_answer"]) {
+        const value = node[field];
+        if (Array.isArray(value) ? value.length > 0 : value) error2(field, `${field} needs response_type: choices`);
+      }
+    }
+    const outcomes = outcomesOfForm(node.response_type, node.timeout_seconds !== void 0);
+    for (const outcome of APPROVAL_OUTCOMES) {
+      const field = `${outcome}_next_node`;
+      if (node[field] === void 0) continue;
+      if (!outcomes.includes(outcome)) {
+        error2(
+          field,
+          outcome === "timeout" ? "timeout_next_node needs timeout_seconds" : `response_type ${node.response_type} has no "${outcome}" outcome \u2014 its routes are ${outcomes.map((name) => `${name}_next_node`).join(", ")}`
+        );
+      }
+      if (node[field] === nodeName) error2(field, `self-loop: ${outcome} routes back to '${nodeName}'`);
+    }
+    if (node.approvers.length === 0) {
+      diagnostics.push(
+        makeWarning(`${nodePath}.approvers`, 'no approvers \u2014 the run will not pause here (status "skipped", as if approved / answered)')
+      );
+    }
+    for (const match of node.message.matchAll(QUERY_PLACEHOLDER)) {
+      if (!(match[1] in node.input_map)) {
+        diagnostics.push(makeWarning(`${nodePath}.message`, `placeholder {${match[1]}} has no input_map entry`));
+      }
+    }
+  }
+}
 function validateKeyValueNodes(source, diagnostics) {
   for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
     if (node.type !== "key-value") continue;
@@ -34084,6 +34246,13 @@ function validateTopology(source, diagnostics) {
       if (fromNode.type === "end") {
         diagnostics.push(
           makeError(`${edgePath}.from`, `'${edge.from}' is an end node \u2014 end nodes have no outgoing edges`)
+        );
+      } else if (fromNode.type === "human-approval") {
+        diagnostics.push(
+          makeError(
+            `${edgePath}.from`,
+            `'${edge.from}' is a human-approval node \u2014 route it with approved_next_node / rejected_next_node / answered_next_node / timeout_next_node, not an edge`
+          )
         );
       } else if (fromNode.type === "note") {
         diagnostics.push(
@@ -34443,7 +34612,8 @@ function collectNodes(dto, warnings) {
     ...(dto.knowledge_node_list ?? []).map(
       (node) => ({ type: "knowledge-retriever", dto: node })
     ),
-    ...(dto.key_value_node_list ?? []).map((node) => ({ type: "key-value", dto: node }))
+    ...(dto.key_value_node_list ?? []).map((node) => ({ type: "key-value", dto: node })),
+    ...(dto.human_approval_node_list ?? []).map((node) => ({ type: "human-approval", dto: node }))
   ];
   const sorted = [...entries].sort((a, b) => authoringOrderOf(a) - authoringOrderOf(b));
   const usedLowercase = /* @__PURE__ */ new Set();
@@ -34747,6 +34917,8 @@ function buildNodeBody(collected, registry2, names, warnings) {
       return buildKnowledgeRetrieverBody(entry.dto, name, position, names, warnings);
     case "key-value":
       return buildKeyValueBody(entry.dto, name, position, names, warnings);
+    case "human-approval":
+      return buildHumanApprovalBody(entry.dto, name, position, registry2, warnings);
   }
 }
 function buildKnowledgeRetrieverBody(dto, name, position, names, warnings) {
@@ -34791,6 +34963,42 @@ function buildKeyValueBody(dto, name, position, names, warnings) {
     entries: (dto.entries ?? []).map(
       (entry) => mode === "delete" || !("value" in entry) ? { key: entry.key } : { key: entry.key, value: entry.value }
     )
+  };
+}
+function buildHumanApprovalBody(dto, name, position, registry2, warnings) {
+  const atPath = `flow.nodes.${name}`;
+  const emails = new Map((dto.approvers ?? []).map((approver) => [approver.id, approver.email]));
+  const unnamed = dto.approver_user_ids.filter((id) => !emails.has(id));
+  if (unnamed.length > 0) {
+    warnings.push(
+      `${atPath}.approvers: user ${unnamed.join(", ")} written as id \u2014 you may not read memberships, or the user is no longer an active member (then the next push is refused: remove them)`
+    );
+  }
+  if (dto.message.trim() === "") {
+    warnings.push(`${atPath}.message: the remote node has no message \u2014 placeholder written, fill it in`);
+  }
+  const routes = Object.fromEntries(
+    APPROVAL_OUTCOMES.flatMap((outcome) => {
+      const targetId = dto[`${outcome}_next_node_id`];
+      const target = targetId != null ? registry2.nameByBackendId.get(targetId) : void 0;
+      return target !== void 0 ? [[`${outcome}_next_node`, target]] : [];
+    })
+  );
+  return {
+    type: "human-approval",
+    position,
+    message: dto.message.trim() === "" ? "TODO: message" : dto.message,
+    approvers: dto.approver_user_ids.map((id) => emails.get(id) ?? id),
+    response_type: dto.response_type,
+    ...dto.response_type === "choices" ? {
+      choices: dto.choices,
+      allow_multiple_choices: dto.allow_multiple_choices,
+      allow_other_answer: dto.allow_other_answer
+    } : {},
+    ...dto.timeout_enabled && dto.timeout_seconds != null ? { timeout_seconds: dto.timeout_seconds } : {},
+    ...routes,
+    ...inputMapField2(dto.input_map, atPath, warnings),
+    ...outputVariablePathField2(dto.output_variable_path)
   };
 }
 function buildDecisionTableBody(dto, name, position, registry2, warnings) {
@@ -34913,9 +35121,9 @@ function buildPlainEdges(dto, registry2, warnings) {
       continue;
     }
     const sourceType = registry2.typeByBackendId.get(edge.start_node_id);
-    if (sourceType === "decision-table" || sourceType === "classification-decision-table") {
+    if (sourceType !== void 0 && ROUTED_NODE_TYPES.has(sourceType)) {
       warnings.push(
-        `flow.edges: plain edge #${edge.id} out of decision node '${from}' skipped \u2014 its routing is captured by the table rules`
+        `flow.edges: plain edge #${edge.id} out of '${from}' skipped \u2014 its routing is captured by the node's own routes`
       );
       continue;
     }
@@ -34975,6 +35183,29 @@ function buildDecisionTableNodePayload(node, graphId, allNodes, idMap) {
     ...defaultNext.tempId ? { default_next_node_temp_id: defaultNext.tempId } : {},
     next_error_node_id: nextError.backendId,
     ...nextError.tempId ? { next_error_node_temp_id: nextError.tempId } : {},
+    metadata: toNodeMetadata(node)
+  };
+}
+function buildHumanApprovalNodePayload(node, graphId, allNodes, idMap) {
+  const { routes, approver_user_ids, ...settings } = node.data;
+  const routeFields = Object.fromEntries(
+    APPROVAL_OUTCOMES.flatMap((outcome) => {
+      const resolved = resolveNodeRef(routes[outcome] ?? null, allNodes, idMap);
+      return [
+        [`${outcome}_next_node_id`, resolved.backendId],
+        ...resolved.tempId ? [[`${outcome}_next_node_temp_id`, resolved.tempId]] : []
+      ];
+    })
+  );
+  return {
+    graph: graphId,
+    node_name: node.node_name,
+    input_map: node.input_map || {},
+    output_variable_path: node.output_variable_path || null,
+    ...settings,
+    // Emails were resolved by the pusher (resolveApprovers).
+    approver_user_ids,
+    ...routeFields,
     metadata: toNodeMetadata(node)
   };
 }
@@ -35086,7 +35317,7 @@ function buildCdtNodePayload(node, graphId, allNodes, idMap, edges) {
     result_variable: config2.result_variable ?? "",
     variable_mappings: config2.variable_mappings ?? {},
     // Divergence: the frontend defaults kind to 'llm'; sent only as read, since a wrong kind is a 400.
-    ...systemOnePromptFields(config2)
+    ...decisionPromptFields(config2)
   }));
   return {
     graph: graphId,
@@ -35218,6 +35449,7 @@ function buildBulkSavePayload(options) {
     classification_decision_table_node_ids: nodeDiff.classificationDecisionTableNodes.toDelete.map((node) => node.backendId).filter((id) => id != null),
     knowledge_node_ids: nodeDiff.knowledgeRetrieverNodes.toDelete.map((node) => node.backendId).filter((id) => id != null),
     key_value_node_ids: nodeDiff.keyValueNodes.toDelete.map((node) => node.backendId).filter((id) => id != null),
+    human_approval_node_ids: nodeDiff.humanApprovalNodes.toDelete.map((node) => node.backendId).filter((id) => id != null),
     edge_ids: connectionDiff.toDelete.map((edge) => edge.backendId).filter((id) => id != null)
   };
   return {
@@ -35355,6 +35587,10 @@ function buildBulkSavePayload(options) {
       entries: node.data?.entries ?? [],
       metadata: toNodeMetadata(node)
     })),
+    human_approval_node_list: nodeItems(
+      nodeDiff.humanApprovalNodes,
+      (node) => buildHumanApprovalNodePayload(node, graphId, desired.nodes, idMap)
+    ),
     edge_list: [...edgeList, ...edgeUpdateList],
     deleted
   };
@@ -35474,7 +35710,7 @@ function toCdtTableState(dto, uuidOf) {
       output_schema: config2.output_schema,
       result_variable: config2.result_variable,
       variable_mappings: config2.variable_mappings,
-      ...systemOnePromptFields(config2)
+      ...decisionPromptFields(config2)
     };
   }
   return {
@@ -35545,6 +35781,7 @@ function buildUuidByBackendId(dto) {
   register("classification-decision-table", dto.classification_decision_table_node_list);
   register("knowledge-retriever", dto.knowledge_node_list);
   register("key-value", dto.key_value_node_list);
+  register("human-approval", dto.human_approval_node_list);
   return uuidByBackendId;
 }
 function collectOrphanEdgeIds(dto) {
@@ -35721,6 +35958,25 @@ function buildRemoteState(dto) {
         },
         // No key-value mode writes an output; read values go to each entry's own path.
         output_variable_path: null
+      })
+    ),
+    ...(dto.human_approval_node_list ?? []).map(
+      (node) => ({
+        ...baseNode("human-approval", node),
+        type: "human-approval",
+        data: {
+          message: node.message,
+          response_type: node.response_type,
+          choices: node.choices,
+          allow_multiple_choices: node.allow_multiple_choices,
+          allow_other_answer: node.allow_other_answer,
+          timeout_enabled: node.timeout_enabled,
+          timeout_seconds: node.timeout_seconds,
+          approver_user_ids: node.approver_user_ids,
+          routes: Object.fromEntries(
+            APPROVAL_OUTCOMES.map((outcome) => [outcome, uuidOf(node[`${outcome}_next_node_id`])])
+          )
+        }
       })
     )
   ];
@@ -35961,11 +36217,11 @@ function readCredentialEnv(envName) {
 }
 async function ensureSecretFromEnv(secrets, name, envName) {
   const value = readCredentialEnv(envName);
-  const existing = await secrets.findByName(name);
+  const existing = await secrets.findByName(name) ?? await secrets.findByName(legacySecretName(envName));
   if (existing) {
     if (existing.tail !== secretTail(value)) {
       throw new Error(
-        `Org secret "${name}" already exists but holds a different value than ${envName}. If ${envName} was rotated, replace the secret's value in place with update_secret(secret: "${name}", value_env: "${envName}") \u2014 everything using it then gets the new value \u2014 and try again; otherwise restore the previous value of ${envName}.`
+        `Org secret "${existing.name}" already exists but holds a different value than ${envName}. If ${envName} was rotated, replace the secret's value in place with update_secret(secret: "${existing.name}", value_env: "${envName}") \u2014 everything using it then gets the new value \u2014 and try again; otherwise restore the previous value of ${envName}.`
       );
     }
     return { backendId: existing.id, created: false };
@@ -36491,6 +36747,51 @@ async function resolveFlowRefs(artifact, flowDir, context) {
   return resolved;
 }
 
+// src/api/admin-memberships.ts
+var AdminMembershipsApi = class {
+  constructor(client, session) {
+    this.client = client;
+    this.session = session;
+  }
+  client;
+  session;
+  async list(params = {}) {
+    return withUserSessionIfAvailable(
+      this.session,
+      (bearerToken) => this.client.get("admin/memberships/", {
+        bearerToken,
+        query: {
+          org_ids: params.org_ids?.length ? params.org_ids.join(",") : void 0,
+          role_id: params.role_id,
+          status: params.status,
+          search: params.search,
+          page: params.page,
+          page_size: params.page_size
+        }
+      })
+    );
+  }
+  async create(request) {
+    return withUserSession(
+      this.session,
+      (bearerToken) => this.client.post("admin/memberships/", { bearerToken, body: request })
+    );
+  }
+  async changeRole(membershipId, roleId) {
+    return withUserSession(
+      this.session,
+      (bearerToken) => this.client.patch(`admin/memberships/${membershipId}/`, { bearerToken, body: { role_id: roleId } })
+    );
+  }
+  /** Remove the user from the organization; the account itself stays. */
+  async remove(membershipId) {
+    await withUserSession(
+      this.session,
+      (bearerToken) => this.client.delete(`admin/memberships/${membershipId}/`, { bearerToken })
+    );
+  }
+};
+
 // src/pusher/graph.ts
 var NODE_SECTION = "nodes";
 var REMOVED_CONDITIONAL_EDGE_SECTION = "conditional_edges";
@@ -36511,7 +36812,7 @@ function withoutSections(lock, sections) {
   );
 }
 function missingGraphWarning(graphId, flowName) {
-  return `Graph #${graphId} recorded in flow.lock.json no longer exists (deleted, or the lockfile comes from another EpicStaff instance) \u2014 created a new graph for "${flowName}" and re-verified the locked entity ids.`;
+  return `Graph #${graphId} recorded in flow.lock.json is not in this organization (deleted, or the lockfile comes from another organization or EpicStaff instance) \u2014 created a new graph for "${flowName}" and re-verified the locked entity ids.`;
 }
 function lockedGraphMismatch(remote, flowName) {
   if (remote.name === flowName) return null;
@@ -36550,6 +36851,43 @@ async function reconcileLockedGraph(graphs, lock, flowName, options = {}) {
     warning: `Renamed graph #${remote.id} from "${remote.name}" to "${flowName}" (rename: true).`,
     graphMissing: false
   };
+}
+async function resolveApprovers(graphs, remoteDto, desired) {
+  const idByEmail = /* @__PURE__ */ new Map();
+  for (const node of remoteDto.human_approval_node_list ?? []) {
+    for (const approver of node.approvers ?? []) idByEmail.set(approver.email.toLowerCase(), approver.id);
+  }
+  for (const node of desired.nodes) {
+    if (node.type !== "human-approval") continue;
+    const ids = [];
+    for (const approver of node.data.approver_user_ids) {
+      if (typeof approver === "number") {
+        ids.push(approver);
+        continue;
+      }
+      const email2 = approver.toLowerCase();
+      let id = idByEmail.get(email2);
+      if (id === void 0) {
+        id = (await graphs.approverCandidates(remoteDto.id, approver)).find((found) => found.email.toLowerCase() === email2)?.id;
+        if (id === void 0) {
+          throw new Error(
+            `Human approval node "${node.node_name}": approver "${approver}" is not an active member of this organization (a superadmin counts only with a membership in it \u2014 admin_list_memberships).`
+          );
+        }
+        idByEmail.set(email2, id);
+      }
+      ids.push(id);
+    }
+    node.data.approver_user_ids = [...new Set(ids)];
+  }
+}
+async function resolveNewFlowApprovers(context, orgId, desired) {
+  const memberships = new AdminMembershipsApi(context.client, context.auth);
+  const approverCandidates = async (_graphId, search) => {
+    const page = await memberships.list({ org_ids: [orgId], status: "active", search });
+    return page.results.map(({ user }) => ({ id: user.id, name: user.display_name ?? "", email: user.email }));
+  };
+  await resolveApprovers({ approverCandidates }, { id: 0 }, desired);
 }
 function isEmptyBulkSave(payload) {
   for (const [key, value] of Object.entries(payload)) {
@@ -36688,6 +37026,7 @@ var GraphPusher = class {
       }
     }
     inheritUnrepresentableFields(desired, remote);
+    await resolveApprovers(this.graphs, remoteDto, desired);
     const payload = buildBulkSavePayload({
       graphId: remoteDto.id,
       desired,
@@ -37265,7 +37604,7 @@ function registerFlowTools(server, context) {
             graph: {
               graphId: lock.graphId,
               wouldDo: "recreate graph + all nodes/edges",
-              warning: `Graph #${lock.graphId} recorded in flow.lock.json no longer exists (deleted, or the lockfile comes from another EpicStaff instance) \u2014 push_flow will create a new graph and re-verify the locked entity ids.`
+              warning: `Graph #${lock.graphId} recorded in flow.lock.json is not in this organization (deleted, or the lockfile comes from another organization or EpicStaff instance) \u2014 push_flow will create a new graph and re-verify the locked entity ids.`
             }
           };
         }
@@ -37298,7 +37637,7 @@ function registerFlowTools(server, context) {
     },
     async ({ flow_dir, force, rename }) => runTool(() => flowDirPushes.runExclusive(flowDirKey(flow_dir), async () => {
       await context.auth.ensureAuthenticated();
-      await context.org.requireActiveOrg();
+      const orgId = await context.org.requireActiveOrg();
       const artifact = await compileFlow(flow_dir);
       if (hasErrors(artifact.diagnostics)) {
         const errors = artifact.diagnostics.filter((diagnostic) => diagnostic.severity === "error");
@@ -37313,6 +37652,7 @@ function registerFlowTools(server, context) {
       });
       lock = reconciled.lock;
       const warnings = reconciled.warning ? [reconciled.warning] : [];
+      if (lock.graphId === null) await resolveNewFlowApprovers(context, orgId, artifact.graph);
       const entityPusher = new EntityPusher(context);
       const entityResult = await entityPusher.push(artifact, lock, {
         verifyLockedIds: reconciled.graphMissing,
@@ -37434,6 +37774,477 @@ function registerFlowTools(server, context) {
   );
 }
 
+// src/api/approvals.ts
+var DECIDED_STATUSES = ["approved", "rejected", "answered", "timed_out", "cancelled"];
+var ApprovalsApi = class {
+  constructor(client) {
+    this.client = client;
+  }
+  client;
+  async list(query) {
+    return this.client.get("approval-requests/", { query: { ...query } });
+  }
+  async decide(id, request) {
+    return this.client.post(`approval-requests/${id}/decide/`, { body: request });
+  }
+};
+
+// src/api/redaction.ts
+var REDACTED_VALUE = "[redacted]";
+async function withRedactedErrors(sensitive, call) {
+  try {
+    return await call();
+  } catch (error2) {
+    if (!(error2 instanceof ApiError)) throw error2;
+    const sensitiveFields = new Set(sensitive.map((input) => input.field));
+    const scrub = (text) => sensitive.reduce((scrubbed, input) => input.value ? scrubbed.split(input.value).join(REDACTED_VALUE) : scrubbed, text);
+    const issues = error2.validationErrors?.map((issue2) => ({
+      field: issue2.field,
+      value: sensitiveFields.has(issue2.field) ? REDACTED_VALUE : issue2.value,
+      reason: scrub(issue2.reason)
+    }));
+    const summary = issues?.length ? describeIssues(issues) : void 0;
+    const message = summary ? `Validation failed \u2014 ${summary}` : scrub(`${error2.message}${backendReason(error2.bodyExcerpt)}`);
+    throw new ApiError(error2.status, error2.url, message, issues);
+  }
+}
+function backendReason(bodyExcerpt) {
+  if (!bodyExcerpt) return "";
+  try {
+    const parsed = JSON.parse(bodyExcerpt);
+    const body = Array.isArray(parsed.errors) && typeof parsed.errors[0] === "object" && parsed.errors[0] !== null ? parsed.errors[0] : parsed;
+    const message = "message" in body && typeof body.message === "string" ? body.message : typeof body.detail === "string" ? body.detail : void 0;
+    if (message === void 0) return "";
+    return typeof body.code === "string" ? ` \u2014 ${body.code}: ${message}` : ` \u2014 ${message}`;
+  } catch {
+    return "";
+  }
+}
+
+// src/tools/admin-helpers.ts
+function confirmFlag(action) {
+  return external_exports.literal(true).describe(`Must be true: the user explicitly asked to ${action}.`);
+}
+function assertConfirmed(confirm, action) {
+  if (confirm !== true) {
+    throw new Error(`Refusing to ${action} without confirm: true \u2014 pass it only when the user explicitly asked for this change.`);
+  }
+}
+function requireSignedInSession(context, operation) {
+  if (context.config.email === void 0 || context.config.password === void 0) {
+    throw new Error(
+      `${operation} needs a signed-in EpicStaff session: EpicStaff accepts API keys only for reading the administration surface (a leaked key must not change who can do what, nor mint or retire keys). Set EPICSTAFF_USERNAME + EPICSTAFF_PASSWORD for the MCP server, or do this in the EpicStaff UI.`
+    );
+  }
+}
+var ORG_SCOPED_NOT_FOUND = "not found \u2014 or it belongs to an organization you cannot administer (EpicStaff answers 404, never 403, for records outside your organizations)";
+async function explainRefusals(refusal, work) {
+  try {
+    return await work();
+  } catch (error2) {
+    if (!(error2 instanceof ApiError)) throw error2;
+    const reason = backendReason(error2.bodyExcerpt);
+    if (error2.status === 403) {
+      throw new Error(`EpicStaff refused to ${refusal.action} (HTTP 403${reason}). It needs ${refusal.requirement}.`);
+    }
+    if (error2.status === 404) {
+      throw new Error(`Could not ${refusal.action}: ${refusal.notFound ?? ORG_SCOPED_NOT_FOUND} (HTTP 404${reason}).`);
+    }
+    if ((error2.status === 400 || error2.status === 409) && !error2.validationErrors?.length && reason) {
+      throw new ApiError(error2.status, error2.url, `Could not ${refusal.action} (HTTP ${error2.status}${reason}).`);
+    }
+    throw error2;
+  }
+}
+var userRef = external_exports.union([external_exports.number().int().positive(), external_exports.string().email()]);
+var organizationRef = external_exports.union([external_exports.number().int().positive(), external_exports.string().min(1)]);
+var roleRef = external_exports.union([external_exports.number().int().positive(), external_exports.string().min(1)]);
+var RESOLVE_PAGE_SIZE = 200;
+async function resolveOrganizationId(context, organizations, ref) {
+  if (typeof ref === "number") return ref;
+  const wanted = ref.trim().toLowerCase();
+  const memberOf = (await context.org.resolve()).organizations.filter((org) => org.name.toLowerCase() === wanted);
+  if (memberOf.length === 1 && memberOf[0]) return memberOf[0].id;
+  if (memberOf.length > 1) throw ambiguous("Organization", ref, memberOf.map((org) => org.id));
+  let listed;
+  try {
+    listed = (await organizations.list({ search: ref.trim(), page_size: RESOLVE_PAGE_SIZE })).results;
+  } catch (error2) {
+    if (error2 instanceof ApiError && error2.status === 403) listed = [];
+    else throw error2;
+  }
+  const matches = listed.filter((org) => org.name.toLowerCase() === wanted);
+  if (matches.length > 1) throw ambiguous("Organization", ref, matches.map((org) => org.id));
+  const match = matches[0];
+  if (!match) {
+    throw new Error(`Organization "${ref}" not found among the organizations you can see. Pass its numeric id (admin_list_organizations).`);
+  }
+  return match.id;
+}
+async function resolveUserId(users, ref) {
+  if (typeof ref === "number") return ref;
+  const wanted = ref.trim().toLowerCase();
+  const page = await users.list({ search: ref.trim(), page_size: RESOLVE_PAGE_SIZE });
+  const match = page.results.find((user) => user.email.toLowerCase() === wanted);
+  if (!match) throw new Error(`No account with the email "${ref}" (admin_list_users). Pass its numeric id instead.`);
+  return match.id;
+}
+async function resolveRoleId(roles, ref, orgId) {
+  if (typeof ref === "number") return ref;
+  const listed = await roles.list({
+    ...orgId !== void 0 ? { assignable_org_ids: [orgId] } : {},
+    search: ref.trim(),
+    page_size: RESOLVE_PAGE_SIZE
+  });
+  const wanted = ref.trim().toLowerCase();
+  const matches = [...listed.built_in_roles, ...listed.results].filter((role) => role.name.toLowerCase() === wanted);
+  const unique = [...new Map(matches.map((role) => [role.id, role])).values()];
+  if (unique.length > 1) throw ambiguous("Role", ref, unique.map((role) => role.id));
+  const match = unique[0];
+  if (!match) {
+    const scope = orgId !== void 0 ? ` assignable in organization ${orgId}` : "";
+    throw new Error(`No role named "${ref}"${scope} (admin_list_roles). Pass its numeric id instead.`);
+  }
+  return match.id;
+}
+function ambiguous(kind, ref, ids) {
+  return new Error(`${kind} "${ref}" is ambiguous \u2014 ids ${ids.join(", ")} carry that name. Pass the numeric id.`);
+}
+function summarizeRole(role) {
+  return {
+    id: role.id,
+    name: role.name,
+    description: role.description,
+    built_in: role.is_built_in,
+    organization: role.org ?? (role.scope === "global" ? "global" : null),
+    assigned_count: role.assigned_count,
+    permissions: Object.fromEntries(role.permissions.map((entry) => [entry.resource_type, entry.actions]))
+  };
+}
+function pageOf(page, pageNumber, summarize) {
+  return { count: page.count, page: pageNumber, has_more: Boolean(page.next), items: page.results.map(summarize) };
+}
+
+// src/tools/catalog-helpers.ts
+var idOrName = external_exports.union([external_exports.number().int(), external_exports.string().min(1)]);
+async function resolveNamedRef(ref, entityLabel, list, idOf, nameOf) {
+  if (typeof ref === "number") return ref;
+  const items = await list();
+  const wanted = ref.trim().toLowerCase();
+  const matches = items.filter((item) => nameOf(item).toLowerCase() === wanted);
+  if (matches.length > 1) {
+    const ids = matches.map(idOf).filter((id2) => id2 !== void 0);
+    throw new Error(
+      `${entityLabel} "${ref}" is ambiguous \u2014 ${matches.length} entries carry that name (ids ${ids.join(", ")}). Pass the numeric backend id instead.`
+    );
+  }
+  const match = matches[0];
+  const id = match ? idOf(match) : void 0;
+  if (id === void 0) {
+    const available = items.map(nameOf).filter(Boolean).slice(0, 30).join(", ");
+    throw new Error(
+      `${entityLabel} "${ref}" not found in the active organization. Available: ${available || "(none)"}. Pass a numeric backend id or an exact existing name.`
+    );
+  }
+  return id;
+}
+function isAlreadyExistsError(error2) {
+  if (error2.status === 409) return true;
+  const haystack = [
+    error2.message,
+    error2.bodyExcerpt ?? "",
+    ...error2.validationErrors?.map((issue2) => `${issue2.field} ${issue2.reason}`) ?? []
+  ].join(" ").toLowerCase();
+  return /already exist|must be unique|unique constraint|duplicate|conflict/.test(haystack);
+}
+async function createOrExplainConflict(create, name, updateToolName) {
+  try {
+    return await create();
+  } catch (error2) {
+    if (error2 instanceof ApiError && isAlreadyExistsError(error2)) {
+      throw new Error(
+        `An entity named "${name}" already exists in this organization (catalog names are org-unique). Use ${updateToolName} to modify the existing one, or choose a different name.`
+      );
+    }
+    throw error2;
+  }
+}
+async function resolveCredential(secrets, credentialEnv, credentialSecret, inputNames = { env: "api_key_env", secret: "api_key_secret" }) {
+  if (credentialEnv !== void 0 && credentialSecret !== void 0) {
+    throw new Error(`Pass either ${inputNames.env} or ${inputNames.secret}, not both.`);
+  }
+  if (credentialEnv !== void 0) {
+    return (await ensureSecretFromEnv(secrets(), secretName(credentialEnv), credentialEnv)).backendId;
+  }
+  if (credentialSecret === null || credentialSecret === void 0) return credentialSecret;
+  const api = secrets();
+  return resolveNamedRef(credentialSecret, "Secret", () => api.list(), (secret) => secret.id, (secret) => secret.name);
+}
+function summarizeAuthored(entity) {
+  const { created_by, last_edited_by, ...rest } = entity;
+  return {
+    ...rest,
+    ...created_by !== void 0 ? { created_by: describeUser(created_by) } : {},
+    ...last_edited_by !== void 0 ? { last_edited_by: describeUser(last_edited_by) } : {}
+  };
+}
+function pickDefined(fields) {
+  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== void 0));
+}
+function recycleBinHint(kind, id) {
+  return `It is in the recycle bin: list_recycle_bin(kind: "${kind}") shows it, restore_from_recycle_bin(kind: "${kind}", ids: [${id}]) brings it back.`;
+}
+
+// src/tools/approval.tools.ts
+function summarizeRequest(request) {
+  return {
+    id: request.id,
+    status: request.status,
+    flow: request.flow,
+    node: request.node_name,
+    session_id: request.session_id,
+    message: request.message,
+    response_type: request.response_type,
+    ...request.response_type === "choices" ? {
+      choices: request.choices,
+      allow_multiple_choices: request.allow_multiple_choices,
+      allow_other_answer: request.allow_other_answer
+    } : {},
+    created_at: request.created_at,
+    expires_at: request.expires_at,
+    ...request.status === "pending" ? {} : {
+      answer: request.answer,
+      comment: request.decision_comment,
+      decided_by: request.decided_by_display,
+      decided_at: request.decided_at
+    }
+  };
+}
+function registerApprovalTools(server, context) {
+  const approvals = new ApprovalsApi(context.client);
+  server.registerTool(
+    "list_approval_requests",
+    {
+      title: "List approval requests",
+      description: "List the approval requests of the active organization that name you as an approver: flow runs paused at a human-approval node (status pending), or already decided ones. Requests where you are not an approver are never listed. Answer one with decide_approval_request.",
+      inputSchema: {
+        status: external_exports.enum(["pending", "decided"]).default("pending"),
+        search: external_exports.string().max(200).optional().describe("Text in the flow name, the node name or the message."),
+        response_type: external_exports.enum(APPROVAL_RESPONSE_TYPES).optional(),
+        decided_status: external_exports.enum(DECIDED_STATUSES).optional().describe("Only with status: decided."),
+        order: external_exports.enum(["oldest", "newest"]).optional().describe("Default: oldest for pending, newest for decided."),
+        limit: external_exports.number().int().min(1).max(200).default(20),
+        offset: external_exports.number().int().min(0).default(0).describe("next_offset of the previous page.")
+      }
+    },
+    async (query) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const page = await approvals.list(query);
+      const nextOffset = query.offset + page.results.length;
+      return {
+        count: page.count,
+        totals: page.tab_counts,
+        requests: page.results.map(summarizeRequest),
+        ...nextOffset < page.count ? { next_offset: nextOffset } : {}
+      };
+    })
+  );
+  server.registerTool(
+    "decide_approval_request",
+    {
+      title: "Answer an approval request",
+      description: "Answer a pending approval request IN THE USER'S NAME \u2014 the paused run goes on at once and it cannot be undone. Show the user the message first and pass exactly the answer they gave; never decide for them. boolean: decision (+ comment). choices: answer \u2014 one option, or a list when allow_multiple_choices \u2014 or other_answer when allow_other_answer. text: answer. Requires confirm: true.",
+      inputSchema: {
+        request_id: external_exports.number().int().positive().describe("Id from list_approval_requests."),
+        decision: external_exports.enum(["approved", "rejected"]).optional().describe("response_type boolean."),
+        comment: external_exports.string().max(2e3).optional().describe("response_type boolean only: a note stored with the decision."),
+        answer: external_exports.union([external_exports.string().min(1).max(5e3), external_exports.array(external_exports.string().min(1)).min(1)]).optional().describe("response_type choices (exact option text) or text."),
+        other_answer: external_exports.string().min(1).max(200).optional().describe("response_type choices with allow_other_answer: the user's own answer."),
+        confirm: confirmFlag("give this answer to this approval request")
+      }
+    },
+    async ({ request_id, decision, comment, answer, other_answer }) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const given = [decision, answer, other_answer].filter((value) => value !== void 0).length;
+      if (given !== 1) throw new Error("Pass exactly one of decision, answer or other_answer.");
+      if (comment !== void 0 && decision === void 0) {
+        throw new Error("comment goes only with decision (response_type boolean).");
+      }
+      const decided = await explainRefusals(
+        {
+          action: "answer the approval request",
+          requirement: "you to be a listed approver",
+          notFound: "no such request in the active organization, or you are not one of its approvers"
+        },
+        () => approvals.decide(request_id, pickDefined({ decision, comment, answer, other_answer }))
+      );
+      return {
+        request: summarizeRequest(decided),
+        next: `The run goes on \u2014 follow it with get_session_updates(session_id: ${decided.session_id}).`
+      };
+    })
+  );
+}
+
+// src/api/decision-configs.ts
+var LINKED_LLM_PROVIDER = "llm";
+var DecisionConfigsApi = class {
+  constructor(client) {
+    this.client = client;
+  }
+  client;
+  async list() {
+    return unwrap2(
+      await this.client.get("decision-configs/", { query: { limit: 1e3 } })
+    );
+  }
+  async create(request) {
+    return this.client.post("decision-configs/", { body: request });
+  }
+  async update(id, request) {
+    return this.client.patch(`decision-configs/${id}/`, { body: request });
+  }
+  async delete(ids, dryRun) {
+    return this.client.post("decision-configs/bulk-delete/", { body: { ids }, query: bulkDeleteQuery(dryRun) });
+  }
+  async listProviders() {
+    return this.client.get("ai-models/providers/", { query: { kind: "decision" } });
+  }
+  async listModels(provider) {
+    return this.client.get("ai-models/models/", { query: { kind: "decision", provider } });
+  }
+};
+
+// src/tools/decision-config.tools.ts
+var fieldsShape = {
+  model_name: external_exports.string().min(1).optional().describe("Decision model of the provider (list_decision_configs include_models)."),
+  llm_config: idOrName.optional().describe(`provider "${LINKED_LLM_PROVIDER}" only: the LLM config that answers (id or name); no model_name, key or connection then.`),
+  api_key_env: credentialEnvName(
+    'Environment variable of the MCP server holding the provider API key. Stored as the org Secret "es-mcp.<ENV>"; the key itself never appears in a tool call.'
+  ).optional(),
+  connection: external_exports.record(external_exports.string(), external_exports.string()).optional().describe('Connection fields the provider declares; replaces the stored ones. A secret field takes an "epicstaff_secret(<org secret name>)" marker.')
+};
+var secretRef = idOrName.describe("An existing org Secret (list_secrets) holding the provider API key: id or name.");
+var configRef = idOrName.describe("The config: backend id or exact name (list_decision_configs).");
+function summarizeConfig(config2) {
+  return {
+    id: config2.id,
+    name: config2.custom_name,
+    provider: config2.provider,
+    model_name: config2.model_name,
+    llm_config: config2.llm_config,
+    has_api_key: config2.api_key_secret_id != null,
+    ...config2.needs_review ? { needs_review: config2.review_reasons } : {},
+    ...config2.model_allowed ? {} : { model_allowed: false }
+  };
+}
+function registerDecisionConfigTools(server, context) {
+  const configs = new DecisionConfigsApi(context.client);
+  const llm = new LlmApi(context.client);
+  const secrets = () => new SecretsApi(context.client, context.auth);
+  const resolveConfig2 = (ref) => resolveNamedRef(ref, "Decision config", () => configs.list(), (config2) => config2.id, (config2) => config2.custom_name);
+  async function buildRequest(input) {
+    const secretId = await resolveCredential(secrets, input.api_key_env, input.api_key_secret);
+    return {
+      ...input.name !== void 0 ? { custom_name: input.name } : {},
+      ...input.provider !== void 0 ? { provider: input.provider } : {},
+      ...input.model_name !== void 0 ? { model_name: input.model_name } : {},
+      ...input.llm_config !== void 0 ? {
+        llm_config: await resolveNamedRef(
+          input.llm_config,
+          "LLM config",
+          () => llm.listConfigs(),
+          (config2) => config2.id,
+          (config2) => config2.custom_name
+        )
+      } : {},
+      ...secretId !== void 0 ? { api_key_secret_id: secretId } : {},
+      ...input.connection !== void 0 ? { connection: input.connection } : {}
+    };
+  }
+  server.registerTool(
+    "list_decision_configs",
+    {
+      title: "List decision model configs",
+      description: "List the org's decision model configs (what decision prompts of classification tables answer with; called System One before EpicStaff 1.8). include_models adds the providers and models a new config can use.",
+      inputSchema: { include_models: external_exports.boolean().default(false) }
+    },
+    async ({ include_models }) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const result = { configs: (await configs.list()).map(summarizeConfig) };
+      if (include_models) {
+        result.providers = await Promise.all(
+          (await configs.listProviders()).map(async (provider) => ({
+            provider: provider.name,
+            label: provider.label,
+            ...provider.links_llm_config ? { takes: "llm_config" } : { models: (await configs.listModels(provider.name)).map((model) => model.name) }
+          }))
+        );
+      }
+      return result;
+    })
+  );
+  server.registerTool(
+    "create_decision_config",
+    {
+      title: "Create a decision model config",
+      description: `Create a decision model config: a provider's decision model with its key, or provider "${LINKED_LLM_PROVIDER}" with an llm_config that answers instead. Names are org-unique. The organization's model policy may refuse a model.`,
+      inputSchema: {
+        name: external_exports.string().min(1).describe("Org-unique config name."),
+        provider: external_exports.string().min(1).describe(`Provider name (list_decision_configs include_models), or "${LINKED_LLM_PROVIDER}".`),
+        ...fieldsShape,
+        api_key_secret: secretRef.optional()
+      }
+    },
+    async (input) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const request = await buildRequest(input);
+      const created = await createOrExplainConflict(() => configs.create(request), input.name, "update_decision_config");
+      return { config: summarizeConfig(created) };
+    })
+  );
+  server.registerTool(
+    "update_decision_config",
+    {
+      title: "Update a decision model config",
+      description: `Change a decision model config (only the fields you pass change). Switching provider between "${LINKED_LLM_PROVIDER}" and a model clears the fields the new one does not take.`,
+      inputSchema: {
+        config: configRef,
+        name: external_exports.string().min(1).optional(),
+        provider: external_exports.string().min(1).optional(),
+        ...fieldsShape,
+        api_key_secret: secretRef.nullable().optional().describe("Existing secret (id or name); null removes the key.")
+      }
+    },
+    async ({ config: config2, ...input }) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      const configId = await resolveConfig2(config2);
+      const request = await buildRequest(input);
+      if (Object.keys(request).length === 0) throw new Error("Nothing to change \u2014 pass at least one field.");
+      const cleared = input.provider === void 0 ? {} : input.provider === LINKED_LLM_PROVIDER ? { model_name: null, api_key_secret_id: null, connection: {} } : { llm_config: null };
+      return { config: summarizeConfig(await configs.update(configId, { ...cleared, ...request })) };
+    })
+  );
+  server.registerTool(
+    "delete_decision_config",
+    {
+      title: "Delete a decision model config",
+      description: "Delete a decision model config FOR GOOD (no recycle bin). Decision prompts that use it lose it \u2014 dry_run: true lists that usage first.",
+      inputSchema: { config: configRef, dry_run: external_exports.boolean().default(false) }
+    },
+    async ({ config: config2, dry_run }) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      return configs.delete([await resolveConfig2(config2)], dry_run);
+    })
+  );
+}
+
 // src/api/sessions.ts
 var TERMINAL_SESSION_STATUSES = /* @__PURE__ */ new Set([
   "end",
@@ -37514,6 +38325,11 @@ function summarizeMessages(messages) {
       const py = data.python_code_execution_data;
       const detail = py.returncode === 0 ? String(py.result_data ?? "") : `error: ${py.stderr ?? py.result_data ?? ""}`;
       out.push({ node, order, kind: "python_result", detail });
+    } else if (type === "approval_requested") {
+      out.push({ node, order, kind: "approval_requested", detail: String(data.message ?? "") });
+    } else if (type === "approval_decided") {
+      const { decision, answer, comment, decided_by_display } = data;
+      out.push({ node, order, kind: "approval_decided", detail: JSON.stringify({ decision, answer, comment, by: decided_by_display }) });
     } else if (type === "error" || data.event === "error") {
       out.push({ node, order, kind: "error", detail: JSON.stringify(data.data ?? data) });
     } else if (type === "graph_end") {
@@ -37536,76 +38352,6 @@ var TelegramTriggerFieldsApi = class {
     return response.data;
   }
 };
-
-// src/tools/catalog-helpers.ts
-var idOrName = external_exports.union([external_exports.number().int(), external_exports.string().min(1)]);
-async function resolveNamedRef(ref, entityLabel, list, idOf, nameOf) {
-  if (typeof ref === "number") return ref;
-  const items = await list();
-  const wanted = ref.trim().toLowerCase();
-  const matches = items.filter((item) => nameOf(item).toLowerCase() === wanted);
-  if (matches.length > 1) {
-    const ids = matches.map(idOf).filter((id2) => id2 !== void 0);
-    throw new Error(
-      `${entityLabel} "${ref}" is ambiguous \u2014 ${matches.length} entries carry that name (ids ${ids.join(", ")}). Pass the numeric backend id instead.`
-    );
-  }
-  const match = matches[0];
-  const id = match ? idOf(match) : void 0;
-  if (id === void 0) {
-    const available = items.map(nameOf).filter(Boolean).slice(0, 30).join(", ");
-    throw new Error(
-      `${entityLabel} "${ref}" not found in the active organization. Available: ${available || "(none)"}. Pass a numeric backend id or an exact existing name.`
-    );
-  }
-  return id;
-}
-function isAlreadyExistsError(error2) {
-  if (error2.status === 409) return true;
-  const haystack = [
-    error2.message,
-    error2.bodyExcerpt ?? "",
-    ...error2.validationErrors?.map((issue2) => `${issue2.field} ${issue2.reason}`) ?? []
-  ].join(" ").toLowerCase();
-  return /already exist|must be unique|unique constraint|duplicate|conflict/.test(haystack);
-}
-async function createOrExplainConflict(create, name, updateToolName) {
-  try {
-    return await create();
-  } catch (error2) {
-    if (error2 instanceof ApiError && isAlreadyExistsError(error2)) {
-      throw new Error(
-        `An entity named "${name}" already exists in this organization (catalog names are org-unique). Use ${updateToolName} to modify the existing one, or choose a different name.`
-      );
-    }
-    throw error2;
-  }
-}
-async function resolveCredential(secrets, credentialEnv, credentialSecret, inputNames = { env: "api_key_env", secret: "api_key_secret" }) {
-  if (credentialEnv !== void 0 && credentialSecret !== void 0) {
-    throw new Error(`Pass either ${inputNames.env} or ${inputNames.secret}, not both.`);
-  }
-  if (credentialEnv !== void 0) {
-    return (await ensureSecretFromEnv(secrets(), secretName(credentialEnv), credentialEnv)).backendId;
-  }
-  if (credentialSecret === null || credentialSecret === void 0) return credentialSecret;
-  const api = secrets();
-  return resolveNamedRef(credentialSecret, "Secret", () => api.list(), (secret) => secret.id, (secret) => secret.name);
-}
-function summarizeAuthored(entity) {
-  const { created_by, last_edited_by, ...rest } = entity;
-  return {
-    ...rest,
-    ...created_by !== void 0 ? { created_by: describeUser(created_by) } : {},
-    ...last_edited_by !== void 0 ? { last_edited_by: describeUser(last_edited_by) } : {}
-  };
-}
-function pickDefined(fields) {
-  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== void 0));
-}
-function recycleBinHint(kind, id) {
-  return `It is in the recycle bin: list_recycle_bin(kind: "${kind}") shows it, restore_from_recycle_bin(kind: "${kind}", ids: [${id}]) brings it back.`;
-}
 
 // src/tools/graph-node-lookup.ts
 function pickGraphNode(candidates, ref, graphId, wantedLabel) {
@@ -37651,7 +38397,7 @@ function registerRunTools(server, context) {
       const result = await sessions.runGraph(graph_id, initial_state ?? {});
       return {
         session_id: result.session_id,
-        next: "Poll get_session_updates until the status is terminal (end/error/stop/expired) or wait_for_user."
+        next: "Poll get_session_updates until the status is terminal (end/error/stop/expired) or wait_for_user (an approver must answer: list_approval_requests)."
       };
     })
   );
@@ -37753,7 +38499,7 @@ function registerRunTools(server, context) {
     "get_session_updates",
     {
       title: "Poll session status",
-      description: "Lightweight status poll for a running session (the headless substitute for the UI SSE stream). Statuses: pending, run, wait_for_user (waiting for human input \u2014 the MCP has no reply tool; answer-to-llm was removed upstream), end, error, stop, expired.",
+      description: "Lightweight status poll for a running session (the headless substitute for the UI SSE stream). Statuses: pending, run, wait_for_user (paused at a human-approval node until an approver answers \u2014 list_approval_requests), end, error, stop, expired.",
       inputSchema: {
         session_id: external_exports.number().int()
       }
@@ -37952,7 +38698,7 @@ var NODE_REFERENCE = {
     summary: "Starts the flow on a Telegram message.",
     whenToUse: "Telegram-bot-driven flows. Supply the bot token via env, never in flow source.",
     caveats: [
-      'bot_token_env is stored as the org Secret "es-mcp:<ENV>" on push, which needs a user session (EPICSTAFF_USERNAME / EPICSTAFF_PASSWORD) \u2014 EpicStaff does not let API keys manage secrets.',
+      'bot_token_env is stored as the org Secret "es-mcp.<ENV>" on push, which needs a user session (EPICSTAFF_USERNAME / EPICSTAFF_PASSWORD) \u2014 EpicStaff does not let API keys manage secrets.',
       "The node is pushed without a webhook trigger; attach one in the EpicStaff UI so Telegram can reach it \u2014 the server needs a public https address."
     ]
   },
@@ -38000,6 +38746,17 @@ var NODE_REFERENCE = {
       "The table is org-wide and shared by every flow that names it; it is created on push when missing.",
       "read: each entry's value is the state path the stored value is written to (None when the key is missing, no |default). write: value is the state path to store (may end in |default). delete: key only.",
       "Keys use letters, digits and _ plus {variables.<path>} placeholders; the node writes no output_variable_path."
+    ]
+  },
+  "human-approval": {
+    summary: "Pauses the run until a person approves, rejects, picks an option or writes an answer.",
+    whenToUse: "A decision a person must make before the flow goes on (send, pay, publish, delete).",
+    caveats: [
+      "Its outcomes are routes on the node (approved_next_node / rejected_next_node for boolean, answered_next_node for choices and text, timeout_next_node with timeout_seconds), never edges; an outcome without a route ends the flow.",
+      'approvers are active members of the organization, by email; a superadmin without a membership in it is refused. Pushing a changed list needs permission to use flows and to read memberships. With no approver the run does not pause (output status "skipped").',
+      "While it waits the session status is wait_for_user. Only a listed approver can answer: in EpicStaff, or with list_approval_requests / decide_approval_request.",
+      "It cannot run in a flow embedded as an inline subflow \u2014 the subgraph node needs separate_session: true.",
+      "Output: { status: answered | timeout | skipped, type, decided_by, decided_at, comment, and the answer under the key boolean / choices / text }."
     ]
   }
 };
@@ -38049,7 +38806,8 @@ var NODE_LIST_KEYS = [
   "classification_decision_table_node_list",
   "audio_transcription_node_list",
   "knowledge_node_list",
-  "key_value_node_list"
+  "key_value_node_list",
+  "human_approval_node_list"
 ];
 function authorshipSummary(row) {
   return {
@@ -38900,7 +39658,12 @@ import { existsSync as existsSync5 } from "node:fs";
 
 // src/api/labels.ts
 var LABEL_COLORS = ["default", "purple", "blue", "green", "orange", "red"];
-var LABEL_PATHS = { flow: "labels/", tool: "tool-labels/", agent: "agent-labels/" };
+var LABEL_PATHS = {
+  flow: "labels/",
+  tool: "tool-labels/",
+  agent: "agent-labels/",
+  surface: "surface-labels/"
+};
 var LabelsApi = class {
   constructor(client) {
     this.client = client;
@@ -38917,10 +39680,7 @@ var LabelsApi = class {
   async patch(scope, id, request) {
     return this.client.patch(`${LABEL_PATHS[scope]}${id}/`, { body: request });
   }
-  /**
-   * Deletes the label and its child labels (CASCADE); flows/tools only lose the tag. An agent group has no
-   * children: its agents and surfaces are un-grouped (SET_NULL).
-   */
+  /** Deletes the label and its child labels (CASCADE); whatever carried it only loses the tag. */
   async delete(scope, id) {
     await this.client.delete(`${LABEL_PATHS[scope]}${id}/`);
   }
@@ -38951,8 +39711,8 @@ var surfaceBodyShape2 = {
   owner_agent: idOrName.nullable().optional().describe(
     "Owning agent (id or name). Set \u21D2 agent-specific (only that agent may attach it). null/omitted \u21D2 shared."
   ),
-  group: idOrName.nullable().optional().describe(
-    'Agent group (list_labels scope "agent"): id or name; null = ungrouped. Shared surfaces only \u2014 setting owner_agent ungroups the surface.'
+  labels: external_exports.array(idOrName).optional().describe(
+    'Surface labels (list_labels scope "surface"): ids or full paths; replaces the current list, [] clears it. Shared surfaces only \u2014 setting owner_agent removes them.'
   ),
   python_tools: external_exports.array(surfaceToolEntrySchema2).optional().describe("Python tool grants."),
   mcp_tools: external_exports.array(surfaceToolEntrySchema2).optional().describe("MCP tool grants."),
@@ -38965,10 +39725,7 @@ var fallbackLlmConfigSchema = idOrName.nullable().optional().describe(
 var useDefaultLlmConfigSchema = external_exports.boolean().optional().describe(
   "true = run with the organization's default agent model (update_default_models), resolved when a run starts; clears llm_config. Not together with llm_config."
 );
-var promptCachingSchema = external_exports.boolean().optional().describe(
-  "Prompt-cache markers on Claude models that take them (the backend turns it off for other models): the first call of a prompt costs 25% more on input, repeats within 5 minutes 5\u201310%."
-);
-var agentGroupSchema = idOrName.nullable().optional().describe('Agent group (list_labels scope "agent"): id or name; null = ungrouped.');
+var agentLabelsSchema = external_exports.array(idOrName).optional().describe('Agent labels (list_labels scope "agent"): ids or full paths; replaces the current list, [] clears it.');
 var ragInputSchema = external_exports.strictObject({
   strategy: external_exports.enum(["naive", "graph"]).describe('RAG strategy: "naive" vector search or "graph" RAG.'),
   embedder: idOrName.optional().describe("Embedding config: id or name. Org default when omitted."),
@@ -39017,14 +39774,19 @@ function registerCatalogTools(server, context) {
   );
   const resolvePythonTool = (ref) => resolveNamedRef(ref, "Python tool", () => tools.listPythonCodeTools(), (tool) => tool.id, (tool) => tool.name);
   const resolveMcpTool = (ref) => resolveNamedRef(ref, "MCP tool", () => tools.listMcpTools(), (tool) => tool.id, (tool) => tool.name);
-  const resolveGroup = async (ref) => ref === null ? null : resolveNamedRef(ref, "Agent group", () => labels.list("agent"), (label) => label.id, (label) => label.full_path);
+  const resolveLabels = (scope, refs) => Promise.all(
+    refs.map(
+      (ref) => resolveNamedRef(ref, `${scope} label`, () => labels.list(scope), (label) => label.id, (label) => label.full_path)
+    )
+  );
+  const resolveAgentLabels = (refs) => resolveLabels("agent", refs);
   async function buildSurfaceRequest(name, body) {
     const request = { name };
     if (body.instructions !== void 0) request.instructions = body.instructions;
     if (body.owner_agent !== void 0) {
       request.owner_agent = body.owner_agent === null ? null : await resolveAgent(body.owner_agent);
     }
-    if (body.group !== void 0) request.group = await resolveGroup(body.group);
+    if (body.labels !== void 0) request.labels = await resolveLabels("surface", body.labels);
     if (body.python_tools !== void 0) {
       request.python_tools = await Promise.all(
         body.python_tools.map(async (entry) => ({
@@ -39165,11 +39927,10 @@ function registerCatalogTools(server, context) {
         max_iter: external_exports.number().int().positive().optional().describe("Max reasoning/tool-call iterations per run."),
         max_rpm: external_exports.number().int().positive().optional().describe("Max LLM requests per minute (unlimited when omitted)."),
         max_execution_time: external_exports.number().int().positive().optional().describe("Max execution time per run (seconds)."),
-        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: external_exports.number().int().nonnegative().optional().describe("Max retries when an LLM call fails."),
         default_temperature: external_exports.number().optional().describe("Default sampling temperature."),
         metadata: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Free-form metadata stored with the agent."),
-        group: agentGroupSchema
+        labels: agentLabelsSchema
       }
     },
     async ({ name, ...body }) => runTool(async () => {
@@ -39178,7 +39939,7 @@ function registerCatalogTools(server, context) {
       const request = await buildAgentRequest(name, body, {
         resolveLlmConfig,
         resolveSurface,
-        resolveGroup
+        resolveAgentLabels
       });
       const created = await createOrExplainConflict(() => agents.create(request), name, "update_agent");
       return {
@@ -39211,18 +39972,17 @@ function registerCatalogTools(server, context) {
         max_iter: external_exports.number().int().positive().optional(),
         max_rpm: external_exports.number().int().positive().optional(),
         max_execution_time: external_exports.number().int().positive().optional(),
-        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: external_exports.number().int().nonnegative().optional(),
         default_temperature: external_exports.number().optional(),
         metadata: external_exports.record(external_exports.string(), external_exports.unknown()).optional(),
-        group: agentGroupSchema
+        labels: agentLabelsSchema
       }
     },
     async ({ agent, ...body }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
       const agentId = await resolveAgent(agent);
-      const request = await buildAgentPatch(body, { resolveLlmConfig, resolveSurface, resolveGroup });
+      const request = await buildAgentPatch(body, { resolveLlmConfig, resolveSurface, resolveAgentLabels });
       const updated = await agents.update(agentId, request);
       return { agent: updated };
     })
@@ -39409,7 +40169,7 @@ async function buildAgentRequest(name, body, resolvers) {
   if (body.default_surfaces !== void 0) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
-  if (body.group !== void 0) request.group = await resolvers.resolveGroup(body.group);
+  if (body.labels !== void 0) request.labels = await resolvers.resolveAgentLabels(body.labels);
   assignAgentKnobs(request, body);
   return request;
 }
@@ -39425,7 +40185,7 @@ async function buildAgentPatch(body, resolvers) {
   if (body.default_surfaces !== void 0) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
-  if (body.group !== void 0) request.group = await resolvers.resolveGroup(body.group);
+  if (body.labels !== void 0) request.labels = await resolvers.resolveAgentLabels(body.labels);
   assignAgentKnobs(request, body);
   return request;
 }
@@ -39434,7 +40194,6 @@ function assignAgentKnobs(request, body) {
   if (body.max_rpm !== void 0) request.max_rpm = body.max_rpm;
   if (body.max_execution_time !== void 0) request.max_execution_time = body.max_execution_time;
   if (body.use_default_llm_config !== void 0) request.use_default_llm_config = body.use_default_llm_config;
-  if (body.prompt_caching_enabled !== void 0) request.prompt_caching_enabled = body.prompt_caching_enabled;
   if (body.max_retry_limit !== void 0) request.max_retry_limit = body.max_retry_limit;
   if (body.default_temperature !== void 0) request.default_temperature = body.default_temperature;
   if (body.metadata !== void 0) request.metadata = body.metadata;
@@ -39443,8 +40202,8 @@ function mergeSurfaceBody(current, newName, body) {
   const merged = {
     instructions: body.instructions ?? current.instructions,
     owner_agent: body.owner_agent !== void 0 ? body.owner_agent : current.owner_agent,
-    // Not carried over: an omitted group stays as stored, and the backend ungroups a surface that gains an owner.
-    group: body.group,
+    // Not carried over: omitted labels stay as stored, and the backend clears them on a surface that gains an owner.
+    labels: body.labels,
     python_tools: body.python_tools ?? current.python_tools.map((entry) => ({ tool: entry.python_tool, mode: entry.mode })),
     mcp_tools: body.mcp_tools ?? current.mcp_tools.map((entry) => ({ tool: entry.mcp_tool, mode: entry.mode })),
     storage_items: body.storage_items ?? current.storage_items.map((item) => ({ ...item })),
@@ -39494,8 +40253,8 @@ async function attachAndIndexRag(collectionId, rag, ctx) {
 // src/tools/tool-catalog.tools.ts
 import { existsSync as existsSync6, readFileSync as readFileSync5 } from "node:fs";
 import { isAbsolute as isAbsolute3 } from "node:path";
-var labelScopeSchema = external_exports.enum(["flow", "tool", "agent"]).describe(
-  'Which label tree: "flow" labels tag flows, "tool" labels tag python and MCP tools, "agent" labels are the groups of agents and shared surfaces (flat \u2014 no parent).'
+var labelScopeSchema = external_exports.enum(["flow", "tool", "agent", "surface"]).describe(
+  'Which label tree: "flow" labels tag flows, "tool" labels tag python and MCP tools, "agent" labels tag agents, "surface" labels tag shared surfaces.'
 );
 var pythonCodeShape = {
   code: external_exports.string().optional().describe("Inline Python source defining the entrypoint. Exactly one of code / code_file."),
@@ -39731,7 +40490,7 @@ function registerToolCatalogTools(server, context) {
     "list_labels",
     {
       title: "List labels",
-      description: 'List the flow labels, tool labels or agent groups of the active organization (a tree: full_path is "parent/child"). Tag flows with set_flow_labels, tools with the labels field of create/update_python_tool / _mcp_tool, agents and shared surfaces with the group field of create/update_agent / _surface.',
+      description: 'List the flow, tool, agent or surface labels of the active organization (a tree: full_path is "parent/child"). Tag flows with set_flow_labels, tools with the labels field of create/update_python_tool / _mcp_tool, agents and shared surfaces with the labels field of create/update_agent / _surface. built_in tool labels belong to the built-in tools and cannot be changed.',
       inputSchema: { scope: labelScopeSchema }
     },
     async ({ scope }) => runTool(async () => {
@@ -39742,7 +40501,8 @@ function registerToolCatalogTools(server, context) {
         name: label.name,
         full_path: label.full_path,
         parent: label.parent,
-        color: label.metadata?.color ?? "default"
+        color: label.metadata?.color ?? "default",
+        ...label.built_in ? { built_in: true } : {}
       }));
     })
   );
@@ -39750,7 +40510,7 @@ function registerToolCatalogTools(server, context) {
     "create_label",
     {
       title: "Create a label",
-      description: 'Create a flow or tool label, optionally nested under a parent label, or an agent group (scope "agent", never nested). Names are unique per parent.',
+      description: "Create a flow, tool, agent or surface label, optionally nested under a parent label of the same scope. Names are unique per parent.",
       inputSchema: {
         scope: labelScopeSchema,
         name: external_exports.string().min(1).max(100),
@@ -39804,7 +40564,7 @@ function registerToolCatalogTools(server, context) {
     "delete_label",
     {
       title: "Delete a label",
-      description: "Delete a label for good together with its child labels. Flows/tools keep existing \u2014 they only lose the tag; the agents and surfaces of a deleted agent group become ungrouped.",
+      description: "Delete a label for good together with its child labels. Whatever carries it keeps existing \u2014 it only loses the tag.",
       inputSchema: {
         scope: labelScopeSchema,
         label: idOrName.describe("The label: id or full path.")
@@ -40163,88 +40923,10 @@ function bearer(bearerToken) {
   return bearerToken === void 0 ? {} : { bearerToken };
 }
 
-// src/api/voice-configs.ts
-var VOICE_PROVIDERS = ["openai", "elevenlabs", "gemini"];
-var DEFAULT_VOICE_MODEL = {
-  openai: "gpt-realtime-1.5",
-  elevenlabs: "eleven_turbo_v2_5",
-  gemini: "gemini-3.1-flash-live-preview"
-};
-var VOICE_CONFIG_PATHS = {
-  openai: "openai-realtime-configs/",
-  elevenlabs: "elevenlabs-realtime-configs/",
-  gemini: "gemini-realtime-configs/"
-};
-var LIST_QUERY = { limit: 1e3 };
-var VoiceConfigsApi = class {
-  constructor(client) {
-    this.client = client;
-  }
-  client;
-  async listConfigs(provider) {
-    return unwrap2(
-      await this.client.get(
-        VOICE_CONFIG_PATHS[provider],
-        { query: LIST_QUERY }
-      )
-    );
-  }
-  async createConfig(provider, request) {
-    return this.client.post(VOICE_CONFIG_PATHS[provider], { body: request });
-  }
-  /** PATCH, not the frontend's full PUT: only the fields the caller names change. */
-  async updateConfig(provider, id, request) {
-    return this.client.patch(`${VOICE_CONFIG_PATHS[provider]}${id}/`, { body: request });
-  }
-  /** Deleted for good (no recycle bin): references to it are cleared; skipped only when a referencing resource is hidden from the caller (BaseDeleteService). */
-  async deleteConfigs(provider, ids, dryRun) {
-    return this.client.post(`${VOICE_CONFIG_PATHS[provider]}bulk-delete/`, {
-      body: { ids },
-      query: bulkDeleteQuery(dryRun)
-    });
-  }
-  async listRealtimeModels() {
-    return unwrap2(await this.client.get("realtime-models/", { query: LIST_QUERY }));
-  }
-  /** Registers an org custom model (`is_custom` is stamped by the backend). */
-  async createRealtimeModel(request) {
-    return this.client.post("realtime-models/", { body: request });
-  }
-  /** Only custom models can be deleted; built-in ones answer `built_in_model_immutable`. */
-  async deleteRealtimeModel(id) {
-    await this.client.delete(`realtime-models/${id}/`);
-  }
-  async listTranscriptionModels() {
-    return unwrap2(
-      await this.client.get("realtime-transcription-models/", {
-        query: LIST_QUERY
-      })
-    );
-  }
-  async listLegacyRealtimeConfigs() {
-    return unwrap2(
-      await this.client.get("realtime-model-configs/", {
-        query: LIST_QUERY
-      })
-    );
-  }
-  async listLegacyTranscriptionConfigs() {
-    return unwrap2(
-      await this.client.get(
-        "realtime-transcription-model-configs/",
-        { query: LIST_QUERY }
-      )
-    );
-  }
-  async getVoices() {
-    return this.client.get("realtime-voices/");
-  }
-};
-
 // src/tools/config.tools.ts
 var REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 var apiKeyEnvSchema = credentialEnvName(
-  'Environment variable of the MCP server holding the provider API key. Stored as the org Secret "es-mcp:<ENV>" (reused when it already holds that value); the key itself never appears in a tool call.'
+  'Environment variable of the MCP server holding the provider API key. Stored as the org Secret "es-mcp.<ENV>" (reused when it already holds that value); the key itself never appears in a tool call.'
 );
 var apiKeySecretSchema = idOrName.describe("An existing org Secret (list_secrets) holding the provider API key: id or name.");
 var LLM_PARAMETER_INPUTS = /* @__PURE__ */ new Set([
@@ -40289,7 +40971,11 @@ var llmConfigFieldsShape = {
   reasoning_effort: external_exports.enum(REASONING_EFFORTS).nullable().optional().describe("Reasoning effort for models that support it (the backend refuses levels the model lacks)."),
   input_cost_per_token: external_exports.number().min(0).nullable().optional().describe("USD per prompt token; set with output_cost_per_token."),
   output_cost_per_token: external_exports.number().min(0).nullable().optional().describe("USD per completion token; set with input_cost_per_token."),
-  parameters: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe("Any other model setting by its catalog name (top_k, verbosity, logit_bias, \u2026); null removes one."),
+  cache_read_cost_per_token: external_exports.number().min(0).nullable().optional().describe("USD per prompt token read from the provider's cache; needs both base prices."),
+  cache_write_cost_per_token: external_exports.number().min(0).nullable().optional().describe("USD per prompt token written to the provider's cache; needs both base prices."),
+  parameters: external_exports.record(external_exports.string(), external_exports.unknown()).optional().describe(
+    "Any other model setting by its catalog name (top_k, verbosity, logit_bias, \u2026); null removes one. cache_control: true turns on prompt caching for models that offer it (it was an agent setting before 1.8)."
+  ),
   connection: connectionSchema,
   extra_headers: external_exports.record(external_exports.string(), external_exports.string()).optional().describe("Extra HTTP headers sent to the provider."),
   is_visible: external_exports.boolean().optional().describe("Whether the config is offered in pickers.")
@@ -40299,7 +40985,6 @@ function registerConfigTools(server, context) {
   const llm = new LlmApi(context.client);
   const quickstart = new QuickstartApi(context.client);
   const timeoutLimits = new ExecutionTimeoutLimitsApi(context.client);
-  const voice = new VoiceConfigsApi(context.client);
   const secrets = () => new SecretsApi(context.client, context.auth);
   const resolveLlmConfig = (ref) => resolveNamedRef(ref, "LLM config", () => llm.listConfigs(), (config2) => config2.id, (config2) => config2.custom_name);
   const resolveEmbeddingConfig = (ref) => resolveNamedRef(
@@ -40315,20 +41000,6 @@ function registerConfigTools(server, context) {
     const index = buildModelIndex(...await Promise.all([llm.listEmbeddingModels(), llm.listProviders()]));
     return lookupModelId(index, "Embedding model", ref, provider, "list_embedding_configs (models)");
   }
-  const resolveLegacyVoiceConfig = (ref) => resolveNamedRef(
-    ref,
-    "Legacy realtime config",
-    () => voice.listLegacyRealtimeConfigs(),
-    (config2) => config2.id,
-    (config2) => config2.custom_name
-  );
-  const resolveLegacyTranscriptionConfig = (ref) => resolveNamedRef(
-    ref,
-    "Legacy transcription config",
-    () => voice.listLegacyTranscriptionConfigs(),
-    (config2) => config2.id,
-    (config2) => config2.custom_name
-  );
   const resolveApiKey = (apiKeyEnv, apiKeySecret) => resolveCredential(secrets, apiKeyEnv, apiKeySecret);
   server.registerTool(
     "create_llm_config",
@@ -40564,19 +41235,13 @@ function registerConfigTools(server, context) {
         // hide the rest of the settings.
         quickstart.getStatus().catch((error2) => error2 instanceof Error ? error2 : new Error(String(error2)))
       ]);
-      const [legacyVoiceConfigs, legacyTranscriptionConfigs] = await Promise.all([
-        defaults.voice_llm_config === null ? [] : voice.listLegacyRealtimeConfigs(),
-        defaults.transcription_llm_config === null ? [] : voice.listLegacyTranscriptionConfigs()
-      ]);
       const nameMap = (rows) => new Map(rows.map((row) => [row.id, row.custom_name]));
       const configName = nameMap(configs);
       const named = (id, names) => id === null ? null : { id, name: names.get(id) ?? null };
       return {
         default_models: {
           ...Object.fromEntries(DEFAULT_MODEL_LLM_SLOTS.map((slot) => [slot, named(defaults[slot], configName)])),
-          embedding_config: named(defaults.embedding_config, nameMap(embeddingConfigs)),
-          voice_llm_config: named(defaults.voice_llm_config, nameMap(legacyVoiceConfigs)),
-          transcription_llm_config: named(defaults.transcription_llm_config, nameMap(legacyTranscriptionConfigs))
+          embedding_config: named(defaults.embedding_config, nameMap(embeddingConfigs))
         },
         execution_timeout_limits: limits,
         recycle_bin_retention_days: binSettings.retention_days,
@@ -40592,14 +41257,12 @@ function registerConfigTools(server, context) {
     "update_default_models",
     {
       title: "Set the org default models",
-      description: "Set the active organization's default model per role (needs LLM-config update permission). Each slot takes an LLM config (embedding_config: an embedding config) by id or name, or null to unset it; slots you omit keep their value. voice_llm_config / transcription_llm_config are legacy slots: they take a legacy realtime / transcription config (list_voice_configs include_legacy) \u2014 a voice agent talks through its own voice config (set_agent_voice), not through these.",
+      description: "Set the active organization's default model per role (needs LLM-config update permission). Each slot takes an LLM config (embedding_config: an embedding config) by id or name, or null to unset it; slots you omit keep their value. Voice has no default: an agent talks through its own voice config (set_agent_voice).",
       inputSchema: {
         agent_llm_config: idOrName.nullable().optional().describe("Default LLM of agents \u2014 agents with use_default_llm_config run on it."),
         flow_assistant_llm_config: idOrName.nullable().optional().describe("LLM the Flow Assistant explains flows with."),
         cdt_llm_config: idOrName.nullable().optional().describe("LLM new classification decision-table nodes start with (and those set to use the default)."),
-        embedding_config: idOrName.nullable().optional().describe("Default embedder \u2014 knowledge collections index with it when they name none."),
-        voice_llm_config: idOrName.nullable().optional().describe("Legacy default voice config: a legacy realtime config by id or name (list_voice_configs include_legacy)."),
-        transcription_llm_config: idOrName.nullable().optional().describe("Legacy default transcription config: id or name (list_voice_configs include_legacy).")
+        embedding_config: idOrName.nullable().optional().describe("Default embedder \u2014 knowledge collections index with it when they name none.")
       }
     },
     async (slots) => runTool(async () => {
@@ -40612,12 +41275,6 @@ function registerConfigTools(server, context) {
       }
       if (slots.embedding_config !== void 0) {
         request.embedding_config = slots.embedding_config === null ? null : await resolveEmbeddingConfig(slots.embedding_config);
-      }
-      if (slots.voice_llm_config !== void 0) {
-        request.voice_llm_config = slots.voice_llm_config === null ? null : await resolveLegacyVoiceConfig(slots.voice_llm_config);
-      }
-      if (slots.transcription_llm_config !== void 0) {
-        request.transcription_llm_config = slots.transcription_llm_config === null ? null : await resolveLegacyTranscriptionConfig(slots.transcription_llm_config);
       }
       if (Object.keys(request).length === 0) throw new Error("Nothing to change \u2014 pass at least one slot.");
       return llm.updateDefaultModels(request);
@@ -41510,15 +42167,62 @@ function explainPurgeRefusal(error2) {
   return error2;
 }
 
+// src/api/voice-configs.ts
+var VOICE_PROVIDERS = ["openai", "elevenlabs", "gemini"];
+var DEFAULT_VOICE_MODEL = {
+  openai: "gpt-realtime-1.5",
+  elevenlabs: "eleven_turbo_v2_5",
+  gemini: "gemini-3.1-flash-live-preview"
+};
+var VOICE_CONFIG_PATHS = {
+  openai: "openai-realtime-configs/",
+  elevenlabs: "elevenlabs-realtime-configs/",
+  gemini: "gemini-realtime-configs/"
+};
+var LIST_QUERY = { limit: 1e3 };
+var VoiceConfigsApi = class {
+  constructor(client) {
+    this.client = client;
+  }
+  client;
+  async listConfigs(provider) {
+    return unwrap2(
+      await this.client.get(
+        VOICE_CONFIG_PATHS[provider],
+        { query: LIST_QUERY }
+      )
+    );
+  }
+  async createConfig(provider, request) {
+    return this.client.post(VOICE_CONFIG_PATHS[provider], { body: request });
+  }
+  /** PATCH, not the frontend's full PUT: only the fields the caller names change. */
+  async updateConfig(provider, id, request) {
+    return this.client.patch(`${VOICE_CONFIG_PATHS[provider]}${id}/`, { body: request });
+  }
+  /** Deleted for good (no recycle bin): references to it are cleared; skipped only when a referencing resource is hidden from the caller (BaseDeleteService). */
+  async deleteConfigs(provider, ids, dryRun) {
+    return this.client.post(`${VOICE_CONFIG_PATHS[provider]}bulk-delete/`, {
+      body: { ids },
+      query: bulkDeleteQuery(dryRun)
+    });
+  }
+  async getVoices() {
+    return this.client.get("realtime-voices/");
+  }
+};
+
 // src/tools/voice-config.tools.ts
 var voiceProviderSchema = external_exports.enum(VOICE_PROVIDERS).describe('Voice provider: "openai" (OpenAI Realtime), "elevenlabs" or "gemini" (Gemini Live).');
 var apiKeyEnvSchema2 = credentialEnvName(
-  'Environment variable of the MCP server holding the provider API key, stored as the org Secret "es-mcp:<ENV>" (reused while it holds that value). The key never appears in a tool call.'
+  'Environment variable of the MCP server holding the provider API key, stored as the org Secret "es-mcp.<ENV>" (reused while it holds that value). The key never appears in a tool call.'
 );
 var apiKeySecretSchema2 = idOrName.describe("An existing org Secret (list_secrets) holding the provider API key: id or name.");
 var providerFieldsShape = {
   base_url: external_exports.string().url().nullable().optional().describe("openai only: custom API base URL (null = OpenAI)."),
-  transcription_model_name: external_exports.string().max(250).nullable().optional().describe('openai only: model that transcribes the caller (EpicStaff default "whisper-1").'),
+  transcription_model_name: external_exports.string().min(1).max(250).nullable().optional().describe(
+    "openai only: model that transcribes the caller \u2014 whisper-1 (default), gpt-4o-mini-transcribe or gpt-4o-transcribe; any name with an own base_url. null = the default."
+  ),
   transcription_api_key_env: credentialEnvName(
     "openai only: environment variable holding the transcription API key (stored as an org Secret)."
   ).optional(),
@@ -41547,7 +42251,6 @@ function assertProviderFields(provider, fields) {
 }
 function registerVoiceConfigTools(server, context) {
   const voice = new VoiceConfigsApi(context.client);
-  const llm = new LlmApi(context.client);
   const secrets = () => new SecretsApi(context.client, context.auth);
   const resolveVoiceConfig = (provider, ref) => resolveNamedRef(
     ref,
@@ -41561,15 +42264,13 @@ function registerVoiceConfigTools(server, context) {
     "list_voice_configs",
     {
       title: "List voice configs",
-      description: "List the org's voice configs \u2014 the OpenAI / ElevenLabs / Gemini realtime configs an agent's voice settings use (set_agent_voice). include_models adds the realtime model registry (an OpenAI config's model must be in it), include_voices the voices each provider offers, include_legacy the deprecated realtime / transcription configs the default-model voice slots point at.",
+      description: "List the org's voice configs \u2014 the OpenAI / ElevenLabs / Gemini realtime configs an agent's voice settings use (set_agent_voice). include_voices adds the voices each provider offers.",
       inputSchema: {
         provider: voiceProviderSchema.optional().describe("Only this provider's configs."),
-        include_models: external_exports.boolean().default(false).describe("Also list the realtime and transcription model registry."),
-        include_voices: external_exports.boolean().default(false).describe("Also list the voices of each provider."),
-        include_legacy: external_exports.boolean().default(false).describe("Also list the deprecated realtime / transcription configs.")
+        include_voices: external_exports.boolean().default(false).describe("Also list the voices of each provider.")
       }
     },
-    async ({ provider, include_models, include_voices, include_legacy }) => runTool(async () => {
+    async ({ provider, include_voices }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
       const providers = provider ? [provider] : [...VOICE_PROVIDERS];
@@ -41577,52 +42278,11 @@ function registerVoiceConfigTools(server, context) {
       const result = {
         configs: providers.flatMap((key, index) => (perProvider[index] ?? []).map((config2) => describeVoiceConfig(key, config2)))
       };
-      if (include_models) {
-        const [realtimeModels, transcriptionModels, llmProviders] = await Promise.all([
-          voice.listRealtimeModels(),
-          voice.listTranscriptionModels(),
-          llm.listProviders()
-        ]);
-        const providerName = new Map(llmProviders.map((entry) => [entry.id, entry.name]));
-        const describeModel = (model) => ({
-          id: model.id,
-          name: model.name,
-          provider: model.provider === null ? null : providerName.get(model.provider) ?? model.provider,
-          is_custom: model.is_custom
-        });
-        result.models = {
-          realtime: realtimeModels.map(describeModel),
-          transcription: transcriptionModels.map(describeModel),
-          defaults: DEFAULT_VOICE_MODEL
-        };
-      }
       if (include_voices) {
         const voices = await voice.getVoices();
         result.voices = {
           elevenlabs: "free-form ElevenLabs voice id (from your ElevenLabs voice library)",
           ...Object.fromEntries(Object.entries(voices).map(([key, list]) => [key, list.map((entry) => entry.id)]))
-        };
-      }
-      if (include_legacy) {
-        const [realtimeConfigs, transcriptionConfigs] = await Promise.all([
-          voice.listLegacyRealtimeConfigs(),
-          voice.listLegacyTranscriptionConfigs()
-        ]);
-        result.legacy = {
-          note: "Deprecated upstream: only the default-model voice_llm_config / transcription_llm_config slots (update_default_models) point at these; voice agents use the configs above.",
-          realtime_configs: realtimeConfigs.map((config2) => ({
-            id: config2.id,
-            name: config2.custom_name,
-            model: config2.realtime_model,
-            provider: config2.provider_name ?? null,
-            has_api_key: config2.api_key_secret_id != null
-          })),
-          transcription_configs: transcriptionConfigs.map((config2) => ({
-            id: config2.id,
-            name: config2.custom_name,
-            model: config2.realtime_transcription_model,
-            has_api_key: config2.api_key_secret_id != null
-          }))
         };
       }
       return result;
@@ -41632,11 +42292,11 @@ function registerVoiceConfigTools(server, context) {
     "create_voice_config",
     {
       title: "Create a voice config",
-      description: "Create a voice config for one provider (what an agent's voice settings talk through). The provider key comes from api_key_env (env var of the MCP server) or api_key_secret (existing org secret) \u2014 a config without a key cannot start a session. model_name defaults per provider (list_voice_configs include_models); an OpenAI model_name must be in the realtime model registry (create_voice_model adds one). Names are not unique \u2014 a second config with the same name is created, with a warning.",
+      description: "Create a voice config for one provider (what an agent's voice settings talk through). The provider key comes from api_key_env (env var of the MCP server) or api_key_secret (existing org secret) \u2014 a config without a key cannot start a session. model_name defaults per provider and is not checked against a catalog: name one the provider serves. Names are not unique \u2014 a second config with the same name is created, with a warning.",
       inputSchema: {
         provider: voiceProviderSchema,
         name: external_exports.string().min(1).max(250).describe("Config name (custom_name)."),
-        model_name: external_exports.string().min(1).max(250).optional().describe("Realtime model; provider default when omitted."),
+        model_name: external_exports.string().min(1).max(250).optional().describe(`Realtime model; default when omitted: ${VOICE_PROVIDERS.map((key) => `${DEFAULT_VOICE_MODEL[key]} (${key})`).join(", ")}.`),
         api_key_env: apiKeyEnvSchema2.optional(),
         api_key_secret: apiKeySecretSchema2.optional(),
         transcription_api_key_secret: idOrName.optional().describe("openai only: existing org secret (id or name) holding the transcription API key."),
@@ -41747,54 +42407,6 @@ function registerVoiceConfigTools(server, context) {
       return voice.deleteConfigs(provider, [await resolveVoiceConfig(provider, config2)], dry_run);
     })
   );
-  server.registerTool(
-    "create_voice_model",
-    {
-      title: "Register a custom realtime model",
-      description: "Add an org custom model to the realtime model registry \u2014 needed before an OpenAI voice config can use a model the built-in registry lacks (list_voice_configs include_models shows it). The model name must be one the provider actually serves; EpicStaff does not check that.",
-      inputSchema: {
-        provider: voiceProviderSchema,
-        name: external_exports.string().min(1).max(250).describe('Exact model name the provider serves, e.g. "gpt-realtime".')
-      }
-    },
-    async ({ provider, name }) => runTool(async () => {
-      await context.auth.ensureAuthenticated();
-      await context.org.requireActiveOrg();
-      const providerId = await resolveProviderId(llm, provider);
-      const created = await voice.createRealtimeModel({ name: name.trim(), provider: providerId });
-      return {
-        model: { id: created.id, name: created.name, provider, is_custom: created.is_custom },
-        next: `Use it with create_voice_config(provider: "${provider}", model_name: "${created.name}", \u2026).`
-      };
-    })
-  );
-  server.registerTool(
-    "delete_voice_model",
-    {
-      title: "Delete a custom realtime model",
-      description: "Delete an org custom model from the realtime model registry for good. Built-in models cannot be deleted. Existing voice configs keep their model_name; a new or changed OpenAI config can no longer name it.",
-      inputSchema: {
-        model: idOrName.describe("The custom model: backend id or exact name (list_voice_configs include_models)."),
-        provider: voiceProviderSchema.optional().describe("Provider, to disambiguate a name several providers share.")
-      }
-    },
-    async ({ model, provider }) => runTool(async () => {
-      await context.auth.ensureAuthenticated();
-      await context.org.requireActiveOrg();
-      const providerId = provider === void 0 ? void 0 : await resolveProviderId(llm, provider);
-      const modelId = await resolveNamedRef(
-        model,
-        "Custom realtime model",
-        async () => (await voice.listRealtimeModels()).filter(
-          (entry) => entry.is_custom && (providerId === void 0 || entry.provider === providerId)
-        ),
-        (entry) => entry.id,
-        (entry) => entry.name
-      );
-      await voice.deleteRealtimeModel(modelId);
-      return { deleted: { id: modelId } };
-    })
-  );
 }
 function describeVoiceConfig(provider, config2) {
   const summary = {
@@ -41813,11 +42425,6 @@ function describeVoiceConfig(provider, config2) {
   if ("voice_recognition_prompt" in config2) summary.voice_recognition_prompt = config2.voice_recognition_prompt;
   if ("language" in config2) summary.language = config2.language;
   return summary;
-}
-async function resolveProviderId(llm, provider) {
-  const match = (await llm.listProviders()).find((entry) => entry.name.toLowerCase() === provider);
-  if (match === void 0) throw new Error(`Provider "${provider}" is not registered on this EpicStaff deployment.`);
-  return match.id;
 }
 
 // src/api/realtime-agent-definitions.ts
@@ -41941,7 +42548,6 @@ var VoiceHistoryApi = class {
 };
 
 // src/tools/voice-agent.tools.ts
-var DEFAULT_VOICE = "alloy";
 var LANGUAGE_PATTERN = /^[a-z]{2}$/;
 var MAX_SESSION_ITEM_PAGES = 10;
 var EVENT_STRING_LIMIT = 500;
@@ -41993,7 +42599,7 @@ function registerVoiceAgentTools(server, context) {
         agent: idOrName.describe("The agent: backend id or exact name."),
         provider: voiceProviderSchema.nullable().optional().describe("Provider of the voice config; null switches voice off. Omit to keep the current one."),
         config: idOrName.optional().describe("The provider's voice config: id or exact name. Required with provider."),
-        voice: external_exports.string().max(100).optional().describe('Voice id, e.g. "alloy" (OpenAI), "Puck" (Gemini).'),
+        voice: external_exports.string().max(100).optional().describe(`Voice id, e.g. "alloy" (OpenAI), "Puck" (Gemini); "" = the provider's default voice.`),
         wake_word: external_exports.string().max(255).nullable().optional().describe("Word that wakes the agent (default: its name)."),
         stop_prompt: external_exports.string().max(255).nullable().optional().describe('Word that ends the conversation (default "stop").'),
         language: external_exports.string().regex(LANGUAGE_PATTERN, 'language must be a lowercase ISO-639-1 code, e.g. "en"').nullable().optional().describe('ISO-639-1 code the agent expects, e.g. "en"; null clears it.'),
@@ -42025,8 +42631,15 @@ function registerVoiceAgentTools(server, context) {
         request.gemini_config = provider === "gemini" ? configId : null;
       }
       const nextProvider = provider !== void 0 ? provider : previousProvider;
-      if (fields.voice !== void 0 || provider !== void 0) {
-        await assertVoiceFits(voiceConfigs, nextProvider, previousProvider, fields.voice, existing?.voice ?? DEFAULT_VOICE);
+      const voice = fields.voice ?? existing?.voice ?? "";
+      if (voice !== "" && nextProvider !== null && (fields.voice !== void 0 || provider !== void 0)) {
+        const offered = (await voiceConfigs.getVoices())[nextProvider]?.map((entry) => entry.id) ?? [];
+        if (offered.length > 0 && !offered.includes(voice)) {
+          if (fields.voice !== void 0) {
+            throw new Error(`${nextProvider} has no voice "${voice}". Pass voice: one of ${offered.join(", ")}.`);
+          }
+          request.voice = "";
+        }
       }
       if (existing === null && provider === null) {
         return {
@@ -42178,23 +42791,6 @@ function describeVoiceSettings(row, agentNames, configNames) {
     voice_recognition_prompt: row.voice_recognition_prompt
   };
 }
-async function assertVoiceFits(voiceConfigs, provider, previousProvider, requestedVoice, currentVoice) {
-  if (provider === null) return;
-  if (provider === "elevenlabs") {
-    if (requestedVoice === void 0 && previousProvider !== "elevenlabs") {
-      throw new Error("ElevenLabs takes a free-form voice id from your ElevenLabs voice library \u2014 pass voice.");
-    }
-    return;
-  }
-  const offered = (await voiceConfigs.getVoices())[provider];
-  if (offered === void 0 || offered.length === 0) return;
-  const voice = requestedVoice ?? currentVoice;
-  if (!offered.some((entry) => entry.id === voice)) {
-    throw new Error(
-      `${provider} has no voice "${voice}"${requestedVoice === void 0 ? " (the current voice)" : ""}. Pass voice: one of ${offered.map((entry) => entry.id).join(", ")}.`
-    );
-  }
-}
 function describeChat(chat, agentNames) {
   const active = activeVoiceProvider(chat);
   return {
@@ -42242,7 +42838,7 @@ function truncateStrings(value) {
 // src/tools/voice-channel.tools.ts
 var accountSidSchema = external_exports.string().regex(TWILIO_ACCOUNT_SID_PATTERN, 'a Twilio account SID is "AC" followed by 32 hex characters').describe('Twilio account SID ("AC\u2026", from the Twilio console).');
 var authTokenEnvSchema = credentialEnvName(
-  'Environment variable of the MCP server holding the Twilio auth token, stored as the org Secret "es-mcp:<ENV>" (reused while it holds that value). The token never appears in a tool call.'
+  'Environment variable of the MCP server holding the Twilio auth token, stored as the org Secret "es-mcp.<ENV>" (reused while it holds that value). The token never appears in a tool call.'
 );
 var authTokenSecretSchema = idOrName.describe("An existing org Secret (list_secrets) holding the Twilio auth token: id or name.");
 var phoneNumberSchema = external_exports.string().min(1).max(32).describe('Twilio phone number of the account in E.164 form, e.g. "+15551234567" (list_twilio_phone_numbers).');
@@ -42512,10 +43108,6 @@ function describeChannel(channel, agentNames) {
     channel_type: channel.channel_type,
     enabled: channel.is_enabled,
     agent: channel.realtime_agent_definition === null ? null : { id: channel.realtime_agent_definition, name: agentNames.get(channel.realtime_agent_definition) ?? null },
-    ...channel.realtime_agent !== null ? {
-      legacy_realtime_agent: channel.realtime_agent,
-      legacy_note: "Still routed to a removed staff agent: set agent (update_voice_channel) to repair it."
-    } : {},
     twilio: twilio ? {
       account_sid: twilio.account_sid,
       phone_number: twilio.phone_number,
@@ -42732,58 +43324,38 @@ function registerCodeRunTools(server, context) {
 }
 
 // src/api/filter-presets.ts
-var FILTER_PRESET_PATHS = {
-  flow: "flow-filter-presets/",
-  tool: "tool-filter-presets/"
-};
-var FILTER_BODY_KEYS = {
-  flow: ["sortOrder", "includedFlowIds", "includedLabelIds", "customConditions"],
-  tool: [
-    "showFavoriteOnly",
-    "showNotFavoriteOnly",
-    "sourceBuiltIn",
-    "sourceCustom",
-    "usageBuckets",
-    "unusedOnly",
-    "sortOrder",
-    "includedToolIds",
-    "includedLabelIds",
-    "customConditions"
-  ]
-};
+var FILTER_BODY_KEYS = ["sortOrder", "includedFlowIds", "includedLabelIds", "customConditions"];
 var FilterPresetsApi = class {
   constructor(client) {
     this.client = client;
   }
   client;
   /** The caller's presets in the active organization (`getPresets`: one page of up to 1000). */
-  async list(scope) {
+  async list() {
     return unwrap2(
-      await this.client.get(FILTER_PRESET_PATHS[scope], {
+      await this.client.get("flow-filter-presets/", {
         query: { limit: 1e3 }
       })
     );
   }
-  async create(scope, payload) {
-    return this.client.post(FILTER_PRESET_PATHS[scope], { body: payload });
+  async create(payload) {
+    return this.client.post("flow-filter-presets/", { body: payload });
   }
-  async update(scope, id, changes) {
-    return this.client.patch(`${FILTER_PRESET_PATHS[scope]}${id}/`, { body: changes });
+  async update(id, changes) {
+    return this.client.patch(`flow-filter-presets/${id}/`, { body: changes });
   }
-  async delete(scope, id) {
-    await this.client.delete(`${FILTER_PRESET_PATHS[scope]}${id}/`);
+  async delete(id) {
+    await this.client.delete(`flow-filter-presets/${id}/`);
   }
 };
 
 // src/tools/filter-preset.tools.ts
-var scopeSchema = external_exports.enum(["flow", "tool"]).describe('Which list page: "flow" (the flows page) or "tool" (the tools page).');
 var filterBodySchema = external_exports.record(external_exports.unknown()).describe(
-  'The page filter state. flow keys: sortOrder ("default" | "name_asc" | "name_desc" | "last_modified"), includedFlowIds (number[] | null = all), includedLabelIds (number[] | null = all), customConditions (condition groups | null). tool keys: showFavoriteOnly, showNotFavoriteOnly, sourceBuiltIn, sourceCustom, unusedOnly (booleans), usageBuckets (subset of "agent_surface", "shared_surface", "inline_surface"), sortOrder ("default" | "last_modified" | "name_asc" | "name_desc" | "most_used" | "unused_first"), includedToolIds, includedLabelIds (number[] | null), customConditions. Any other key is rejected.'
+  'The page filter state: sortOrder ("default" | "name_asc" | "name_desc" | "last_modified"), includedFlowIds (number[] | null = all), includedLabelIds (number[] | null = all), customConditions (condition groups | null). Any other key is rejected.'
 );
 var presetRefSchema = idOrName.describe("The preset: its id or exact name (list_filter_presets).");
-function summarizePreset(scope, preset) {
+function summarizePreset(preset) {
   return {
-    scope,
     id: preset.id,
     name: preset.name,
     filter_body: preset.filter_body,
@@ -42792,35 +43364,34 @@ function summarizePreset(scope, preset) {
 }
 function registerFilterPresetTools(server, context) {
   const presets = new FilterPresetsApi(context.client);
-  const resolvePreset = (scope, ref) => resolveNamedRef(ref, `${scope} filter preset`, () => presets.list(scope), (preset) => preset.id, (preset) => preset.name);
+  const resolvePreset = (ref) => resolveNamedRef(ref, "Filter preset", () => presets.list(), (preset) => preset.id, (preset) => preset.name);
   server.registerTool(
     "list_filter_presets",
     {
       title: "List saved list filters",
-      description: `List your saved filters of the EpicStaff flows or tools page (private to you, in the active organization). filter_body keys \u2014 flow: ${FILTER_BODY_KEYS.flow.join(", ")}; tool: ${FILTER_BODY_KEYS.tool.join(", ")}.`,
-      inputSchema: { scope: scopeSchema }
+      description: `List your saved filters of the EpicStaff flows page (private to you, in the active organization). filter_body keys: ${FILTER_BODY_KEYS.join(", ")}.`,
+      inputSchema: {}
     },
-    async ({ scope }) => runTool(async () => {
+    async () => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
-      return (await presets.list(scope)).map((preset) => summarizePreset(scope, preset));
+      return (await presets.list()).map(summarizePreset);
     })
   );
   server.registerTool(
     "create_filter_preset",
     {
       title: "Save a list filter",
-      description: "Save a named filter of the EpicStaff flows or tools page for yourself. Names are unique per user and organization. It only shapes what the page lists \u2014 no flow or tool changes.",
+      description: "Save a named filter of the EpicStaff flows page for yourself. Names are unique per user and organization. It only shapes what the page lists \u2014 no flow changes.",
       inputSchema: {
-        scope: scopeSchema,
         name: external_exports.string().min(1).max(150),
         filter_body: filterBodySchema
       }
     },
-    async ({ scope, name, filter_body }) => runTool(async () => {
+    async ({ name, filter_body }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
-      return summarizePreset(scope, await presets.create(scope, { name, filter_body }));
+      return summarizePreset(await presets.create({ name, filter_body }));
     })
   );
   server.registerTool(
@@ -42829,13 +43400,12 @@ function registerFilterPresetTools(server, context) {
       title: "Update a saved list filter",
       description: "Rename a saved filter and/or replace its filter_body (the whole body: keys you leave out are dropped).",
       inputSchema: {
-        scope: scopeSchema,
         preset: presetRefSchema,
         name: external_exports.string().min(1).max(150).optional(),
         filter_body: filterBodySchema.optional()
       }
     },
-    async ({ scope, preset, name, filter_body }) => runTool(async () => {
+    async ({ preset, name, filter_body }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
       const changes = {
@@ -42843,26 +43413,25 @@ function registerFilterPresetTools(server, context) {
         ...filter_body !== void 0 ? { filter_body } : {}
       };
       if (Object.keys(changes).length === 0) throw new Error("Nothing to change \u2014 pass name or filter_body.");
-      const presetId = await resolvePreset(scope, preset);
-      return summarizePreset(scope, await presets.update(scope, presetId, changes));
+      const presetId = await resolvePreset(preset);
+      return summarizePreset(await presets.update(presetId, changes));
     })
   );
   server.registerTool(
     "delete_filter_preset",
     {
       title: "Delete a saved list filter",
-      description: "Delete one of your saved filters for good (it is not binned). The flows or tools it matched are untouched.",
+      description: "Delete one of your saved filters for good (it is not binned). The flows it matched are untouched.",
       inputSchema: {
-        scope: scopeSchema,
         preset: presetRefSchema
       }
     },
-    async ({ scope, preset }) => runTool(async () => {
+    async ({ preset }) => runTool(async () => {
       await context.auth.ensureAuthenticated();
       await context.org.requireActiveOrg();
-      const presetId = await resolvePreset(scope, preset);
-      await presets.delete(scope, presetId);
-      return { deleted: { scope, id: presetId } };
+      const presetId = await resolvePreset(preset);
+      await presets.delete(presetId);
+      return { deleted: { id: presetId } };
     })
   );
 }
@@ -42907,142 +43476,6 @@ function writeNewSecretFile(path6, content) {
   } finally {
     closeSync3(descriptor);
   }
-}
-
-// src/api/redaction.ts
-var REDACTED_VALUE = "[redacted]";
-async function withRedactedErrors(sensitive, call) {
-  try {
-    return await call();
-  } catch (error2) {
-    if (!(error2 instanceof ApiError)) throw error2;
-    const sensitiveFields = new Set(sensitive.map((input) => input.field));
-    const scrub = (text) => sensitive.reduce((scrubbed, input) => input.value ? scrubbed.split(input.value).join(REDACTED_VALUE) : scrubbed, text);
-    const issues = error2.validationErrors?.map((issue2) => ({
-      field: issue2.field,
-      value: sensitiveFields.has(issue2.field) ? REDACTED_VALUE : issue2.value,
-      reason: scrub(issue2.reason)
-    }));
-    const summary = issues?.length ? describeIssues(issues) : void 0;
-    const message = summary ? `Validation failed \u2014 ${summary}` : scrub(`${error2.message}${backendReason(error2.bodyExcerpt)}`);
-    throw new ApiError(error2.status, error2.url, message, issues);
-  }
-}
-function backendReason(bodyExcerpt) {
-  if (!bodyExcerpt) return "";
-  try {
-    const parsed = JSON.parse(bodyExcerpt);
-    const body = Array.isArray(parsed.errors) && typeof parsed.errors[0] === "object" && parsed.errors[0] !== null ? parsed.errors[0] : parsed;
-    const message = "message" in body && typeof body.message === "string" ? body.message : typeof body.detail === "string" ? body.detail : void 0;
-    if (message === void 0) return "";
-    return typeof body.code === "string" ? ` \u2014 ${body.code}: ${message}` : ` \u2014 ${message}`;
-  } catch {
-    return "";
-  }
-}
-
-// src/tools/admin-helpers.ts
-function confirmFlag(action) {
-  return external_exports.literal(true).describe(`Must be true: the user explicitly asked to ${action}.`);
-}
-function assertConfirmed(confirm, action) {
-  if (confirm !== true) {
-    throw new Error(`Refusing to ${action} without confirm: true \u2014 pass it only when the user explicitly asked for this change.`);
-  }
-}
-function requireSignedInSession(context, operation) {
-  if (context.config.email === void 0 || context.config.password === void 0) {
-    throw new Error(
-      `${operation} needs a signed-in EpicStaff session: EpicStaff accepts API keys only for reading the administration surface (a leaked key must not change who can do what, nor mint or retire keys). Set EPICSTAFF_USERNAME + EPICSTAFF_PASSWORD for the MCP server, or do this in the EpicStaff UI.`
-    );
-  }
-}
-var ORG_SCOPED_NOT_FOUND = "not found \u2014 or it belongs to an organization you cannot administer (EpicStaff answers 404, never 403, for records outside your organizations)";
-async function explainRefusals(refusal, work) {
-  try {
-    return await work();
-  } catch (error2) {
-    if (!(error2 instanceof ApiError)) throw error2;
-    const reason = backendReason(error2.bodyExcerpt);
-    if (error2.status === 403) {
-      throw new Error(`EpicStaff refused to ${refusal.action} (HTTP 403${reason}). It needs ${refusal.requirement}.`);
-    }
-    if (error2.status === 404) {
-      throw new Error(`Could not ${refusal.action}: ${refusal.notFound ?? ORG_SCOPED_NOT_FOUND} (HTTP 404${reason}).`);
-    }
-    if ((error2.status === 400 || error2.status === 409) && !error2.validationErrors?.length && reason) {
-      throw new ApiError(error2.status, error2.url, `Could not ${refusal.action} (HTTP ${error2.status}${reason}).`);
-    }
-    throw error2;
-  }
-}
-var userRef = external_exports.union([external_exports.number().int().positive(), external_exports.string().email()]);
-var organizationRef = external_exports.union([external_exports.number().int().positive(), external_exports.string().min(1)]);
-var roleRef = external_exports.union([external_exports.number().int().positive(), external_exports.string().min(1)]);
-var RESOLVE_PAGE_SIZE = 200;
-async function resolveOrganizationId(context, organizations, ref) {
-  if (typeof ref === "number") return ref;
-  const wanted = ref.trim().toLowerCase();
-  const memberOf = (await context.org.resolve()).organizations.filter((org) => org.name.toLowerCase() === wanted);
-  if (memberOf.length === 1 && memberOf[0]) return memberOf[0].id;
-  if (memberOf.length > 1) throw ambiguous("Organization", ref, memberOf.map((org) => org.id));
-  let listed;
-  try {
-    listed = (await organizations.list({ search: ref.trim(), page_size: RESOLVE_PAGE_SIZE })).results;
-  } catch (error2) {
-    if (error2 instanceof ApiError && error2.status === 403) listed = [];
-    else throw error2;
-  }
-  const matches = listed.filter((org) => org.name.toLowerCase() === wanted);
-  if (matches.length > 1) throw ambiguous("Organization", ref, matches.map((org) => org.id));
-  const match = matches[0];
-  if (!match) {
-    throw new Error(`Organization "${ref}" not found among the organizations you can see. Pass its numeric id (admin_list_organizations).`);
-  }
-  return match.id;
-}
-async function resolveUserId(users, ref) {
-  if (typeof ref === "number") return ref;
-  const wanted = ref.trim().toLowerCase();
-  const page = await users.list({ search: ref.trim(), page_size: RESOLVE_PAGE_SIZE });
-  const match = page.results.find((user) => user.email.toLowerCase() === wanted);
-  if (!match) throw new Error(`No account with the email "${ref}" (admin_list_users). Pass its numeric id instead.`);
-  return match.id;
-}
-async function resolveRoleId(roles, ref, orgId) {
-  if (typeof ref === "number") return ref;
-  const listed = await roles.list({
-    ...orgId !== void 0 ? { assignable_org_ids: [orgId] } : {},
-    search: ref.trim(),
-    page_size: RESOLVE_PAGE_SIZE
-  });
-  const wanted = ref.trim().toLowerCase();
-  const matches = [...listed.built_in_roles, ...listed.results].filter((role) => role.name.toLowerCase() === wanted);
-  const unique = [...new Map(matches.map((role) => [role.id, role])).values()];
-  if (unique.length > 1) throw ambiguous("Role", ref, unique.map((role) => role.id));
-  const match = unique[0];
-  if (!match) {
-    const scope = orgId !== void 0 ? ` assignable in organization ${orgId}` : "";
-    throw new Error(`No role named "${ref}"${scope} (admin_list_roles). Pass its numeric id instead.`);
-  }
-  return match.id;
-}
-function ambiguous(kind, ref, ids) {
-  return new Error(`${kind} "${ref}" is ambiguous \u2014 ids ${ids.join(", ")} carry that name. Pass the numeric id.`);
-}
-function summarizeRole(role) {
-  return {
-    id: role.id,
-    name: role.name,
-    description: role.description,
-    built_in: role.is_built_in,
-    organization: role.org ?? (role.scope === "global" ? "global" : null),
-    assigned_count: role.assigned_count,
-    permissions: Object.fromEntries(role.permissions.map((entry) => [entry.resource_type, entry.actions]))
-  };
-}
-function pageOf(page, pageNumber, summarize) {
-  return { count: page.count, page: pageNumber, has_more: Boolean(page.next), items: page.results.map(summarize) };
 }
 
 // src/tools/account.tools.ts
@@ -43235,51 +43668,6 @@ var AdminApiKeysApi = class {
     return withUserSession(
       this.session,
       (bearerToken) => this.client.post(`admin/api-keys/${keyId}/revoke/`, { bearerToken, body: {} })
-    );
-  }
-};
-
-// src/api/admin-memberships.ts
-var AdminMembershipsApi = class {
-  constructor(client, session) {
-    this.client = client;
-    this.session = session;
-  }
-  client;
-  session;
-  async list(params = {}) {
-    return withUserSessionIfAvailable(
-      this.session,
-      (bearerToken) => this.client.get("admin/memberships/", {
-        bearerToken,
-        query: {
-          org_ids: params.org_ids?.length ? params.org_ids.join(",") : void 0,
-          role_id: params.role_id,
-          status: params.status,
-          search: params.search,
-          page: params.page,
-          page_size: params.page_size
-        }
-      })
-    );
-  }
-  async create(request) {
-    return withUserSession(
-      this.session,
-      (bearerToken) => this.client.post("admin/memberships/", { bearerToken, body: request })
-    );
-  }
-  async changeRole(membershipId, roleId) {
-    return withUserSession(
-      this.session,
-      (bearerToken) => this.client.patch(`admin/memberships/${membershipId}/`, { bearerToken, body: { role_id: roleId } })
-    );
-  }
-  /** Remove the user from the organization; the account itself stays. */
-  async remove(membershipId) {
-    await withUserSession(
-      this.session,
-      (bearerToken) => this.client.delete(`admin/memberships/${membershipId}/`, { bearerToken })
     );
   }
 };
@@ -44417,7 +44805,7 @@ usage, flows and sources cover from..to (inclusive dates, default the last ${DEF
           `flows: ${DASHBOARD_FLOW_ORDERINGS.join(" | ")} (default runs); sources: ${DASHBOARD_SOURCE_ORDERINGS.join(" | ")} (default total). total = total tokens.`
         ),
         ascending: external_exports.boolean().default(false).describe("Sort lowest first (default highest first)."),
-        graph_ids: external_exports.array(external_exports.number().int().positive()).optional().describe("Only these flows (flows, triggers)."),
+        graph_ids: external_exports.array(external_exports.number().int().positive()).optional().describe("Only these flows (flows, sources, triggers)."),
         source_kinds: external_exports.array(external_exports.enum(DASHBOARD_SOURCE_KINDS)).optional().describe("Only these kinds of source (sources)."),
         trigger_types: external_exports.array(external_exports.enum(DASHBOARD_TRIGGER_TYPES)).optional().describe("Only these triggers (triggers)."),
         limit: external_exports.number().int().min(1).max(PAGE_MAX).default(20).describe(`Rows per page (flows, sources, triggers; max ${PAGE_MAX}).`),
@@ -44467,6 +44855,7 @@ usage, flows and sources cover from..to (inclusive dates, default the last ${DEF
                 ...range,
                 ordering: orderingFor("sources", args.order_by, ascending),
                 source_kind: args.source_kinds,
+                graph_id: args.graph_ids,
                 ...page
               });
               return { ...range, ...pageOf2(response, offset) };
@@ -44552,6 +44941,147 @@ function registerFirstSetupTools(server, context) {
         organization: result.organization,
         next: "Call check_connection: the MCP now logs in with that account and selects the organization."
       };
+    })
+  );
+}
+
+// src/api/organization-limits.ts
+var MODEL_KINDS = ["llm", "embedding", "decision"];
+var OrganizationLimitsApi = class {
+  constructor(client, session) {
+    this.client = client;
+    this.session = session;
+  }
+  client;
+  session;
+  async getSpend() {
+    return withUserSession(this.session, (bearerToken) => this.client.get("organizations/spend/", { bearerToken }));
+  }
+  /** A period left out keeps its limit. */
+  async updateSpend(limits) {
+    return withUserSession(
+      this.session,
+      (bearerToken) => this.client.patch("organizations/spend/", { bearerToken, body: { limits } })
+    );
+  }
+  async getModelPolicy(orgId) {
+    return withUserSessionIfAvailable(
+      this.session,
+      (bearerToken) => this.client.get(`admin/organizations/${orgId}/model-policy/`, { bearerToken })
+    );
+  }
+  async updateModelPolicy(orgId, changes) {
+    return withUserSession(
+      this.session,
+      (bearerToken) => this.client.patch(`admin/organizations/${orgId}/model-policy/`, { bearerToken, body: changes })
+    );
+  }
+  async listSelectableModels(orgId, kind) {
+    return withUserSessionIfAvailable(
+      this.session,
+      (bearerToken) => this.client.get(`admin/organizations/${orgId}/model-policy/models/`, { bearerToken, query: { kind } })
+    );
+  }
+};
+
+// src/tools/organization-limits.tools.ts
+var spendLimit = external_exports.number().min(0.01).max(99999999999e-2).nullable().optional();
+var policyList = external_exports.array(external_exports.object({ provider: external_exports.string().min(1), model: external_exports.string().min(1) })).nullable().optional();
+var ORG_UPDATE = "the `organizations: update` permission in that organization";
+function registerOrganizationLimitTools(server, context) {
+  const limits = () => new OrganizationLimitsApi(context.client, context.auth);
+  const orgId = (ref) => resolveOrganizationId(context, new AdminOrganizationsApi(context.client, context.auth), ref);
+  server.registerTool(
+    "get_spend_limits",
+    {
+      title: "Read the organization spend limits",
+      description: "The active organization's USD spend limits per day / week / month / year, with what is spent so far, when the period resets and its state (none, ok, warning, reached). Needs a signed-in session and `organizations: update`.",
+      inputSchema: {}
+    },
+    async () => runTool(async () => {
+      requireSignedInSession(context, "Reading the spend limits");
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      return explainRefusals({ action: "read the spend limits", requirement: ORG_UPDATE }, () => limits().getSpend());
+    })
+  );
+  server.registerTool(
+    "update_spend_limits",
+    {
+      title: "Set the organization spend limits",
+      description: "Set USD spend limits of the ACTIVE organization (check_connection shows which). A reached limit stops its model calls until the period resets. A period you omit keeps its limit; null removes it. Requires confirm: true.",
+      inputSchema: {
+        day: spendLimit,
+        week: spendLimit,
+        month: spendLimit,
+        year: spendLimit,
+        confirm: confirmFlag("change the spend limits of the active organization")
+      }
+    },
+    async ({ day, week, month, year }) => runTool(async () => {
+      requireSignedInSession(context, "Changing the spend limits");
+      const changes = pickDefined({ day, week, month, year });
+      if (Object.keys(changes).length === 0) throw new Error("Nothing to change \u2014 pass day, week, month or year.");
+      await context.auth.ensureAuthenticated();
+      await context.org.requireActiveOrg();
+      return explainRefusals(
+        { action: "change the spend limits", requirement: ORG_UPDATE },
+        () => limits().updateSpend(changes)
+      );
+    })
+  );
+  server.registerTool(
+    "admin_get_model_policy",
+    {
+      title: "Read an organization model policy",
+      description: "Which models an organization may use: a list per kind (null = every catalog model, [] = none) and whether custom models and decision configs linked to an LLM config are allowed. selectable_kind adds the catalog models that can be put in that list. Needs `organizations: read` there.",
+      inputSchema: {
+        organization: organizationRef.describe("The organization: id or name."),
+        selectable_kind: external_exports.enum(MODEL_KINDS).optional().describe("Also list the catalog models of this kind (long for llm)."),
+        provider: external_exports.string().optional().describe("With selectable_kind: only this provider.")
+      }
+    },
+    async ({ organization, selectable_kind, provider }) => runTool(async () => {
+      await context.auth.ensureAuthenticated();
+      return explainRefusals(
+        { action: "read the model policy", requirement: "the `organizations: read` permission in that organization" },
+        async () => {
+          const id = await orgId(organization);
+          const policy = await limits().getModelPolicy(id);
+          if (selectable_kind === void 0) return { organization_id: id, policy };
+          const wanted = provider?.toLowerCase();
+          const selectable = (await limits().listSelectableModels(id, selectable_kind)).filter(
+            (entry) => wanted === void 0 || entry.provider.toLowerCase() === wanted
+          );
+          return { organization_id: id, policy, selectable };
+        }
+      );
+    })
+  );
+  server.registerTool(
+    "admin_update_model_policy",
+    {
+      title: "Change an organization model policy",
+      description: "Limit which models an organization may use. A list you pass REPLACES the current one: null = every catalog model, [] = none; entries are { provider, model } from admin_get_model_policy(selectable_kind). Configs on a model that is no longer allowed stop working. Fields you omit stay. Requires confirm: true.",
+      inputSchema: {
+        organization: organizationRef.describe("The organization: id or name."),
+        enabled_llm_models: policyList,
+        enabled_embedding_models: policyList,
+        enabled_decision_models: policyList,
+        custom_models_allowed: external_exports.boolean().optional().describe("Whether models outside the catalog may be used."),
+        decision_llm_allowed: external_exports.boolean().optional().describe("Whether a decision config may link an LLM config."),
+        confirm: confirmFlag("change which models this organization may use")
+      }
+    },
+    async ({ organization, confirm: _confirm, ...fields }) => runTool(async () => {
+      requireSignedInSession(context, "Changing a model policy");
+      const changes = pickDefined(fields);
+      if (Object.keys(changes).length === 0) throw new Error("Nothing to change \u2014 pass at least one field.");
+      await context.auth.ensureAuthenticated();
+      return explainRefusals({ action: "change the model policy", requirement: ORG_UPDATE }, async () => {
+        const id = await orgId(organization);
+        return { organization_id: id, policy: await limits().updateModelPolicy(id, changes) };
+      });
     })
   );
 }
@@ -44942,6 +45472,7 @@ function registerAdministrationTools(server, context) {
   registerAccountTools(server, context);
   registerFirstSetupTools(server, context);
   registerAdminRbacTools(server, context);
+  registerOrganizationLimitTools(server, context);
   registerPluginTools(server, context);
   registerAuditTools(server, context);
   registerDashboardTools(server, context);
@@ -44952,6 +45483,7 @@ function registerAllTools(server, context) {
   registerAuthOrgTools(server, context);
   registerFlowTools(server, context);
   registerRunTools(server, context);
+  registerApprovalTools(server, context);
   registerReferenceTools(server, context);
   registerUiTools(server, context);
   registerKnowledgeTools(server, context);
@@ -44959,6 +45491,7 @@ function registerAllTools(server, context) {
   registerToolCatalogTools(server, context);
   registerVenvTools(server, context);
   registerConfigTools(server, context);
+  registerDecisionConfigTools(server, context);
   registerOrgDataTools(server, context);
   registerFlowHistoryTools(server, context);
   registerRecycleBinTools(server, context);
@@ -44989,7 +45522,8 @@ var EPICSTAFF_INSTRUCTIONS = [
   '"llm", "code-agent" or "crew" (removed from EpicStaff \u2014 use agent/task nodes). Python `libraries`',
   'are not installed any more: code runs in a virtual environment named with `venv: "<name>"` (list_venvs /',
   "create_venv). A key-value node writes its read entries",
-  "to their own state paths, not output_variable_path. Credentials come from env vars",
+  "to their own state paths, not output_variable_path. A human-approval node pauses the run for a person and",
+  "routes by outcome (approved_next_node \u2026), not by edges. Credentials come from env vars",
   "(api_key_env, bot_token_env) and are stored as org secrets on push \u2014 never in flow source;",
   "EPICSTAFF_* / ES_MCP_* (the server's own settings) are refused as credential sources.",
   "llm_configs follow the backend bounds: temperature 0\u20132, max_tokens >= 500; the backend checks every model setting against its catalog and refuses one the model does not take.",
