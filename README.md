@@ -57,8 +57,9 @@ latest plugin `1.2.*`, whatever EpicStaff patch you run. `main` of this repo tra
 
 | EpicStaff | Plugin |
 |---|---|
-| 1.8 (`developer`, unreleased) | `1.8.0-dev.N` (`main`) |
-| 1.7.x | `1.7.y` (`release/v1.7.x`) |
+| 1.9 (`developer`, unreleased) | `1.9.0-dev.N` (`main`) |
+| 1.8.x | `1.8.y` (`release/v1.8.x`) |
+| 1.7.x | `1.7.y` (`release/v1.7.x`) — does not work with EpicStaff 1.8 (labels, decision models, voice settings and secret names changed there) |
 | 1.6.x | `1.6.y` (`release/v1.6.x`) — does not work with EpicStaff 1.7 (agent models, default model roles, Twilio channels and the error format changed there) |
 | 1.5.x | `1.5.y` (`release/v1.5.x`) — does not work with EpicStaff 1.6 (LLM config settings, exports and node storage access changed there) |
 | 1.4.x | `1.4.y` (`release/v1.4.x`) — does not work with EpicStaff 1.5 (API keys are bound to one organization there) |
