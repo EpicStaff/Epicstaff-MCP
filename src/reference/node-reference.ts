@@ -89,7 +89,7 @@ export const NODE_REFERENCE: Record<FlowNodeType, NodeReference> = {
     summary: 'Starts the flow on a Telegram message.',
     whenToUse: 'Telegram-bot-driven flows. Supply the bot token via env, never in flow source.',
     caveats: [
-      'bot_token_env is stored as the org Secret "es-mcp:<ENV>" on push, which needs a user session ' +
+      'bot_token_env is stored as the org Secret "es-mcp.<ENV>" on push, which needs a user session ' +
         '(EPICSTAFF_USERNAME / EPICSTAFF_PASSWORD) — EpicStaff does not let API keys manage secrets.',
       'The node is pushed without a webhook trigger; attach one in the EpicStaff UI so Telegram can reach it — ' +
         'the server needs a public https address.',
@@ -154,6 +154,21 @@ export const NODE_REFERENCE: Record<FlowNodeType, NodeReference> = {
       'read: each entry\'s value is the state path the stored value is written to (None when the key is ' +
         'missing, no |default). write: value is the state path to store (may end in |default). delete: key only.',
       'Keys use letters, digits and _ plus {variables.<path>} placeholders; the node writes no output_variable_path.',
+    ],
+  },
+  'human-approval': {
+    summary: 'Pauses the run until a person approves, rejects, picks an option or writes an answer.',
+    whenToUse: 'A decision a person must make before the flow goes on (send, pay, publish, delete).',
+    caveats: [
+      'Its outcomes are routes on the node (approved_next_node / rejected_next_node for boolean, answered_next_node ' +
+        'for choices and text, timeout_next_node with timeout_seconds), never edges; an outcome without a route ends the flow.',
+      'approvers are active members of the organization, by email; a superadmin without a membership in it is refused. Pushing a changed list needs permission to use ' +
+        'flows and to read memberships. With no approver the run does not pause (output status "skipped").',
+      'While it waits the session status is wait_for_user. Only a listed approver can answer: in EpicStaff, or with ' +
+        'list_approval_requests / decide_approval_request.',
+      'It cannot run in a flow embedded as an inline subflow — the subgraph node needs separate_session: true.',
+      'Output: { status: answered | timeout | skipped, type, decided_by, decided_at, comment, and the answer under ' +
+        'the key boolean / choices / text }.',
     ],
   },
 };

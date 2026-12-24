@@ -1,0 +1,24 @@
+meta: { name: reg-approval-__RUN__, description: Regression - a run paused at a human-approval node. }
+variables: { item: { default: "" }, decision: { default: null }, sent: { default: null } }
+flow:
+  nodes:
+    __start__: { type: start }
+    Approve:
+      type: human-approval
+      message: "Send {item}?"
+      approvers: [__APPROVER__]
+      timeout_seconds: 600
+      input_map: { item: variables.item }
+      output_variable_path: variables.decision
+      approved_next_node: Send
+    Send:
+      type: python
+      code: |-
+        def main(d):
+            return "sent" if d["boolean"] else "refused"
+      input_map: { d: variables.decision }
+      output_variable_path: variables.sent
+    __end__: { type: end }
+  edges:
+    - { from: __start__, to: Approve }
+    - { from: Send, to: __end__ }

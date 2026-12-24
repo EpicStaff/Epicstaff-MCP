@@ -61,6 +61,11 @@ export class GraphsApi {
     return this.client.post(`graphs/${graphId}/copy/`, { body: { name } });
   }
 
+  /** Members a Human approval node may name (at most 50); needs flow update + use and membership read. */
+  async approverCandidates(graphId: number, search: string): Promise<Array<{ id: number; name: string; email: string }>> {
+    return this.client.get(`graphs/${graphId}/approver-candidates/`, { query: { search } });
+  }
+
   /** `getSubflowUsage`: the flows that embed this one as a subflow. */
   async subflowUsage(graphId: number): Promise<{ parent_flow_ids: number[] }> {
     return this.client.get(`graphs/${graphId}/subflow-usage/`);

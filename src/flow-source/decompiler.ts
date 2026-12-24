@@ -47,8 +47,10 @@ import type { AgentNodeDto } from '../models/nodes/agent-node.js';
 import type { AudioToTextNodeDto } from '../models/nodes/audio-to-text-node.js';
 import type { ClassificationDecisionTableNodeDto } from '../models/nodes/classification-decision-table-node.js';
 import type { DecisionTableNodeDto } from '../models/nodes/decision-table-node.js';
+import { ROUTED_NODE_TYPES } from '../graph/diff.js';
 import type { EndNodeDto } from '../models/nodes/end-node.js';
 import type { FileExtractorNodeDto } from '../models/nodes/file-extractor-node.js';
+import { APPROVAL_OUTCOMES, type HumanApprovalNodeDto } from '../models/nodes/human-approval-node.js';
 import type { KeyValueNodeDto } from '../models/nodes/key-value-node.js';
 import type { KnowledgeRetrieverNodeDto } from '../models/nodes/knowledge-retriever-node.js';
 import type { GraphNoteDto } from '../models/nodes/note-node.js';
@@ -437,7 +439,8 @@ type NodeDtoEntry =
   | { type: 'decision-table'; dto: DecisionTableNodeDto }
   | { type: 'classification-decision-table'; dto: ClassificationDecisionTableNodeDto }
   | { type: 'knowledge-retriever'; dto: KnowledgeRetrieverNodeDto }
-  | { type: 'key-value'; dto: KeyValueNodeDto };
+  | { type: 'key-value'; dto: KeyValueNodeDto }
+  | { type: 'human-approval'; dto: HumanApprovalNodeDto };
 
 interface CollectedNode {
   entry: NodeDtoEntry;
@@ -525,6 +528,7 @@ function collectNodes(dto: GraphDto, warnings: string[]): NodeRegistry {
       (node): NodeDtoEntry => ({ type: 'knowledge-retriever', dto: node }),
     ),
     ...(dto.key_value_node_list ?? []).map((node): NodeDtoEntry => ({ type: 'key-value', dto: node })),
+    ...(dto.human_approval_node_list ?? []).map((node): NodeDtoEntry => ({ type: 'human-approval', dto: node })),
   ];
 
   const sorted = [...entries].sort((a, b) => authoringOrderOf(a) - authoringOrderOf(b));
@@ -925,6 +929,9 @@ function buildNodeBody(
 
     case 'key-value':
       return buildKeyValueBody(entry.dto, name, position, names, warnings);
+
+    case 'human-approval':
+      return buildHumanApprovalBody(entry.dto, name, position, registry, warnings);
   }
 }
 
@@ -994,6 +1001,52 @@ function buildKeyValueBody(
     entries: (dto.entries ?? []).map((entry) =>
       mode === 'delete' || !('value' in entry) ? { key: entry.key } : { key: entry.key, value: entry.value },
     ),
+  };
+}
+
+function buildHumanApprovalBody(
+  dto: HumanApprovalNodeDto,
+  name: string,
+  position: { x: number; y: number },
+  registry: NodeRegistry,
+  warnings: string[],
+): YamlObject {
+  const atPath = `flow.nodes.${name}`;
+  const emails = new Map((dto.approvers ?? []).map((approver) => [approver.id, approver.email]));
+  const unnamed = dto.approver_user_ids.filter((id) => !emails.has(id));
+  if (unnamed.length > 0) {
+    warnings.push(
+      `${atPath}.approvers: user ${unnamed.join(', ')} written as id — you may not read memberships, or the user is ` +
+        'no longer an active member (then the next push is refused: remove them)',
+    );
+  }
+  if (dto.message.trim() === '') {
+    warnings.push(`${atPath}.message: the remote node has no message — placeholder written, fill it in`);
+  }
+  const routes = Object.fromEntries(
+    APPROVAL_OUTCOMES.flatMap((outcome) => {
+      const targetId = dto[`${outcome}_next_node_id`];
+      const target = targetId != null ? registry.nameByBackendId.get(targetId) : undefined;
+      return target !== undefined ? [[`${outcome}_next_node`, target]] : [];
+    }),
+  );
+  return {
+    type: 'human-approval',
+    position,
+    message: dto.message.trim() === '' ? 'TODO: message' : dto.message,
+    approvers: dto.approver_user_ids.map((id) => emails.get(id) ?? id),
+    response_type: dto.response_type,
+    ...(dto.response_type === 'choices'
+      ? {
+          choices: dto.choices,
+          allow_multiple_choices: dto.allow_multiple_choices,
+          allow_other_answer: dto.allow_other_answer,
+        }
+      : {}),
+    ...(dto.timeout_enabled && dto.timeout_seconds != null ? { timeout_seconds: dto.timeout_seconds } : {}),
+    ...routes,
+    ...inputMapField(dto.input_map, atPath, warnings),
+    ...outputVariablePathField(dto.output_variable_path),
   };
 }
 
@@ -1150,11 +1203,11 @@ function buildPlainEdges(dto: GraphDto, registry: NodeRegistry, warnings: string
       continue;
     }
     const sourceType = registry.typeByBackendId.get(edge.start_node_id);
-    if (sourceType === 'decision-table' || sourceType === 'classification-decision-table') {
+    if (sourceType !== undefined && ROUTED_NODE_TYPES.has(sourceType)) {
       // Branch routing lives in the table rules/categories; a plain edge here
       // would duplicate it (mirrors getPlainConnections in graph/diff.ts).
       warnings.push(
-        `flow.edges: plain edge #${edge.id} out of decision node '${from}' skipped — its routing is captured by the table rules`,
+        `flow.edges: plain edge #${edge.id} out of '${from}' skipped — its routing is captured by the node's own routes`,
       );
       continue;
     }

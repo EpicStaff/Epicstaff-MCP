@@ -309,8 +309,8 @@ ${edgesYaml}
         name: 'ES_TEST_BOT_TOKEN',
         kind: 'secret',
         action: 'ensure',
-        remoteName: 'es-mcp:ES_TEST_BOT_TOKEN',
-        payload: { name: 'es-mcp:ES_TEST_BOT_TOKEN', value: { $env: 'ES_TEST_BOT_TOKEN' } },
+        remoteName: 'es-mcp.ES_TEST_BOT_TOKEN',
+        payload: { name: 'es-mcp.ES_TEST_BOT_TOKEN', value: { $env: 'ES_TEST_BOT_TOKEN' } },
       },
       {
         key: 'secrets.ES_TEST_OPENAI_KEY',
@@ -318,8 +318,8 @@ ${edgesYaml}
         name: 'ES_TEST_OPENAI_KEY',
         kind: 'secret',
         action: 'ensure',
-        remoteName: 'es-mcp:ES_TEST_OPENAI_KEY',
-        payload: { name: 'es-mcp:ES_TEST_OPENAI_KEY', value: { $env: 'ES_TEST_OPENAI_KEY' } },
+        remoteName: 'es-mcp.ES_TEST_OPENAI_KEY',
+        payload: { name: 'es-mcp.ES_TEST_OPENAI_KEY', value: { $env: 'ES_TEST_OPENAI_KEY' } },
       },
     ]);
     // Secrets are pushed before anything that references them.

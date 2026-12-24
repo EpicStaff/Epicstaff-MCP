@@ -467,7 +467,7 @@ describe('coverage tools (mock backend)', () => {
   it('create_llm_config stores api_key_env as the es-mcp secret and sends only its id', async () => {
     process.env.COVERAGE_TEST_KEY = SECRET_VALUE;
     route('GET /api/secrets/', { status: 200, body: { count: 0, results: [] } });
-    route('POST /api/secrets/', { status: 201, body: { id: 21, name: 'es-mcp:COVERAGE_TEST_KEY', tail: '1234' } });
+    route('POST /api/secrets/', { status: 201, body: { id: 21, name: 'es-mcp.COVERAGE_TEST_KEY', tail: '1234' } });
     route('POST /api/llm-configs/', (request) => ({ status: 201, body: { id: 55, ...(request.body as object) } }));
 
     const result = await call('create_llm_config', {
@@ -482,7 +482,7 @@ describe('coverage tools (mock backend)', () => {
     });
 
     expect(result.isError, result.text).toBe(false);
-    expect(requests('POST', '/api/secrets/')[0]?.body).toEqual({ name: 'es-mcp:COVERAGE_TEST_KEY', value: SECRET_VALUE });
+    expect(requests('POST', '/api/secrets/')[0]?.body).toEqual({ name: 'es-mcp.COVERAGE_TEST_KEY', value: SECRET_VALUE });
     // Model settings travel in `parameters`, endpoint fields in `connection`; the backend resolves the pair of names.
     expect(requests('POST', '/api/llm-configs/')[0]?.body).toEqual({
       custom_name: 'fast',

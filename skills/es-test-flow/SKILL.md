@@ -20,10 +20,10 @@ One responsibility: execute a flow and understand what happened.
    graphs the backend merges the previous ended session's variables as a base, so reset the
    downstream fields to avoid stale carryover from an earlier run.
 4. Poll `get_session_updates` (a few seconds apart) until `isTerminal` or `wait_for_user`:
-   - `wait_for_user` → read the prompt from `get_session` `status_data` /
-     `get_session_messages` and report it to the user. The MCP cannot reply: EpicStaff removed
-     the crew-era `answer-to-llm/` endpoint, so there is no answer tool — `stop_session` if the
-     run cannot proceed.
+   - `wait_for_user` → the run is paused at a `human-approval` node. `list_approval_requests` shows the
+     request if the user is one of its approvers: show them the message and, once **they** decide, pass
+     exactly their answer to `decide_approval_request` (`confirm: true`), then poll on. Never answer for
+     them. Not listed = another approver must answer in EpicStaff.
    - `error` → `get_session_messages` for the trace; map the failing node back to the
      flow-source node by `node_name`; fix the source; es-push-flow; rerun.
    - `end` → read `get_session_messages` (defaults to the concise view: a compact timeline plus

@@ -4,7 +4,8 @@
  */
 
 import { storageGrantsToPayload } from '../models/nodes/storage-grants.js';
-import { normalizeCdtSectionColor, systemOnePromptFields } from '../models/nodes/classification-decision-table-node.js';
+import { normalizeCdtSectionColor, decisionPromptFields } from '../models/nodes/classification-decision-table-node.js';
+import { APPROVAL_OUTCOMES } from '../models/nodes/human-approval-node.js';
 import { hasPersistedWaypoints, waypointsChanged } from './edge-waypoints.js';
 import type {
   AgentGraphNode,
@@ -18,6 +19,7 @@ import type {
   GraphNode,
   GraphNodeType,
   GraphState,
+  HumanApprovalGraphNode,
   KeyValueGraphNode,
   KnowledgeRetrieverGraphNode,
   NoteGraphNode,
@@ -57,6 +59,7 @@ export interface NodeDiffByType {
   classificationDecisionTableNodes: NodeDiff<ClassificationDecisionTableGraphNode>;
   knowledgeRetrieverNodes: NodeDiff<KnowledgeRetrieverGraphNode>;
   keyValueNodes: NodeDiff<KeyValueGraphNode>;
+  humanApprovalNodes: NodeDiff<HumanApprovalGraphNode>;
 }
 
 export interface ConnectionDiff {
@@ -373,6 +376,22 @@ function toKeyValueComparable(node: KeyValueGraphNode): unknown {
   };
 }
 
+function toHumanApprovalComparable(node: HumanApprovalGraphNode, allNodes: GraphNode[]): unknown {
+  const { routes, approver_user_ids, ...settings } = node.data;
+  const resolveRef = (uuid: string | null): number | string | null =>
+    uuid === null ? null : (allNodes.find((candidate) => candidate.id === uuid)?.backendId ?? `temp:${uuid}`);
+  return {
+    node_name: node.node_name,
+    input_map: node.input_map || {},
+    output_variable_path: node.output_variable_path || null,
+    ...settings,
+    // A set on the backend: the order carries no meaning.
+    approver_user_ids: [...approver_user_ids].sort(),
+    routes: Object.fromEntries(APPROVAL_OUTCOMES.map((outcome) => [outcome, resolveRef(routes[outcome] ?? null)])),
+    metadata: toNodeMetadata(node),
+  };
+}
+
 function toCdtComparable(node: ClassificationDecisionTableGraphNode, allNodes: GraphNode[]): unknown {
   const tableData = node.data?.table;
   const resolveRef = (uuid: string | null): number | `temp:${string}` | null => {
@@ -413,7 +432,7 @@ function toCdtComparable(node: ClassificationDecisionTableGraphNode, allNodes: G
         output_schema: config.output_schema ?? null,
         result_variable: config.result_variable ?? '',
         variable_mappings: config.variable_mappings ?? {},
-        ...systemOnePromptFields(config),
+        ...decisionPromptFields(config),
       })),
     default_llm_config: tableData?.default_llm_config ?? null,
     use_default_llm_config: tableData?.use_default_llm_config ?? false,
@@ -535,12 +554,24 @@ export function getNodeDiff(previous: GraphState, current: GraphState): NodeDiff
       nodesByType<KeyValueGraphNode>(current.nodes, 'key-value'),
       toKeyValueComparable
     ),
+    humanApprovalNodes: diffNodesByBackendId(
+      nodesByType<HumanApprovalGraphNode>(previous.nodes, 'human-approval'),
+      nodesByType<HumanApprovalGraphNode>(current.nodes, 'human-approval'),
+      (node) => toHumanApprovalComparable(node, refNodes)
+    ),
   };
 }
 
+/** Node types whose outgoing connections are routes stored on the node. */
+export const ROUTED_NODE_TYPES: ReadonlySet<string> = new Set([
+  'decision-table',
+  'classification-decision-table',
+  'human-approval',
+]);
+
 /**
  * Plain (persistable) connections: both endpoints must exist, and branch connections
- * originating from decision-table / classification-decision-table nodes are excluded —
+ * originating from decision-table / classification-decision-table / human-approval nodes are excluded —
  * those are persisted as `next_node_id` / `next_node_temp_id` refs, not edges.
  */
 function getPlainConnections(state: GraphState): GraphEdgeState[] {
@@ -549,7 +580,7 @@ function getPlainConnections(state: GraphState): GraphEdgeState[] {
     const source = nodeById.get(edge.sourceNodeId);
     const target = nodeById.get(edge.targetNodeId);
     if (!source || !target) return false;
-    if (source.type === 'decision-table' || source.type === 'classification-decision-table') return false;
+    if (ROUTED_NODE_TYPES.has(source.type)) return false;
     return true;
   });
 }

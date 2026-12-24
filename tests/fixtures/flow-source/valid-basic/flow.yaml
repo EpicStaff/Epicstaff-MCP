@@ -43,7 +43,6 @@ agents:
     description: Web researcher.
     instructions: You are a meticulous researcher. Verify claims across sources.
     llm_config: default
-    prompt_caching_enabled: true
     max_iter: 10
     default_surfaces:
       - surface: web_research

@@ -6,7 +6,7 @@ const ENV_NAME = 'ENV_SECRETS_TEST_KEY';
 const CURRENT_VALUE = 'sk-rotated-value-0000-wxyz';
 const STORED_TAIL = 'abcd';
 
-/** A SecretsApi double holding one secret named `es-mcp:<ENV_NAME>` whose stored value ended in STORED_TAIL. */
+/** A SecretsApi double holding one secret named `es-mcp.<ENV_NAME>` whose stored value ended in STORED_TAIL. */
 function secretsWith(existing: Secret | undefined): { api: SecretsApi; created: Array<{ name: string; value: string }> } {
   const created: Array<{ name: string; value: string }> = [];
   const api = {
@@ -26,9 +26,9 @@ describe('ensureSecretFromEnv', () => {
 
   it('refuses a rotated value without putting any part of either value in the message', async () => {
     process.env[ENV_NAME] = CURRENT_VALUE;
-    const { api, created } = secretsWith({ id: 5, name: `es-mcp:${ENV_NAME}`, tail: STORED_TAIL });
+    const { api, created } = secretsWith({ id: 5, name: `es-mcp.${ENV_NAME}`, tail: STORED_TAIL });
 
-    const failure = await ensureSecretFromEnv(api, `es-mcp:${ENV_NAME}`, ENV_NAME).then(
+    const failure = await ensureSecretFromEnv(api, `es-mcp.${ENV_NAME}`, ENV_NAME).then(
       () => undefined,
       (error: unknown) => error as Error,
     );
@@ -43,9 +43,17 @@ describe('ensureSecretFromEnv', () => {
 
   it('reuses an existing secret whose tail matches the current value', async () => {
     process.env[ENV_NAME] = CURRENT_VALUE;
+    const { api, created } = secretsWith({ id: 5, name: `es-mcp.${ENV_NAME}`, tail: CURRENT_VALUE.slice(-4) });
+
+    expect(await ensureSecretFromEnv(api, `es-mcp.${ENV_NAME}`, ENV_NAME)).toEqual({ backendId: 5, created: false });
+    expect(created).toHaveLength(0);
+  });
+
+  it('reuses a secret stored under the name older plugin versions gave it', async () => {
+    process.env[ENV_NAME] = CURRENT_VALUE;
     const { api, created } = secretsWith({ id: 5, name: `es-mcp:${ENV_NAME}`, tail: CURRENT_VALUE.slice(-4) });
 
-    expect(await ensureSecretFromEnv(api, `es-mcp:${ENV_NAME}`, ENV_NAME)).toEqual({ backendId: 5, created: false });
+    expect(await ensureSecretFromEnv(api, `es-mcp.${ENV_NAME}`, ENV_NAME)).toEqual({ backendId: 5, created: false });
     expect(created).toHaveLength(0);
   });
 });

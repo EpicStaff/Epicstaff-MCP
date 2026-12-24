@@ -23,6 +23,7 @@
  */
 import { makeError, makeWarning, type Diagnostic } from '../flow-source/diagnostics.js';
 import type { ResolvedFlow } from '../flow-source/resolver.js';
+import { APPROVAL_OUTCOMES, outcomesOfForm } from '../models/nodes/human-approval-node.js';
 import { templateRefusals } from './flow-template.js';
 import { validateKeyValueEntries } from './key-value-entries.js';
 import type {
@@ -48,6 +49,7 @@ export function validateFlow(source: FlowSource, resolved: ResolvedFlow): Diagno
   validateKnowledgeRetrieverNodes(source, diagnostics);
   validateClassificationModels(source, diagnostics);
   validateKeyValueNodes(source, diagnostics);
+  validateHumanApprovalNodes(source, diagnostics);
   validateTemplates(source, diagnostics);
   validateUnusedEntities(source, resolved, diagnostics);
   return diagnostics;
@@ -74,6 +76,8 @@ function validateTemplates(source: FlowSource, diagnostics: Diagnostic[]): void 
       node.tasks.forEach((task, index) => check(`${nodePath}.tasks[${index}].instructions`, task.instructions));
     } else if (node.type === 'knowledge-retriever') {
       check(`${nodePath}.query`, node.query);
+    } else if (node.type === 'human-approval') {
+      check(`${nodePath}.message`, node.message);
     }
   }
 }
@@ -160,6 +164,53 @@ function validateKnowledgeRetrieverNodes(source: FlowSource, diagnostics: Diagno
 // ---------------------------------------------------------------------------
 
 const PULL_PLACEHOLDER_NAMES: ReadonlySet<string> = new Set(['UNRESOLVED', 'UNASSIGNED']);
+
+/** The form rules of HumanApprovalNodeValidator, plus settings the backend would drop silently. */
+function validateHumanApprovalNodes(source: FlowSource, diagnostics: Diagnostic[]): void {
+  for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
+    if (node.type !== 'human-approval') continue;
+    const nodePath = `flow.nodes.${nodeName}`;
+    const error = (field: string, message: string) => diagnostics.push(makeError(`${nodePath}.${field}`, message));
+
+    if (node.response_type === 'choices') {
+      if (node.choices.length < 2) error('choices', 'response_type choices needs at least 2 options');
+      if (new Set(node.choices.map((choice) => choice.toLowerCase())).size < node.choices.length) {
+        error('choices', 'options must be different (upper / lower case does not count)');
+      }
+    } else {
+      for (const field of ['choices', 'allow_multiple_choices', 'allow_other_answer'] as const) {
+        const value = node[field];
+        if (Array.isArray(value) ? value.length > 0 : value) error(field, `${field} needs response_type: choices`);
+      }
+    }
+
+    const outcomes = outcomesOfForm(node.response_type, node.timeout_seconds !== undefined);
+    for (const outcome of APPROVAL_OUTCOMES) {
+      const field = `${outcome}_next_node` as const;
+      if (node[field] === undefined) continue;
+      if (!outcomes.includes(outcome)) {
+        error(
+          field,
+          outcome === 'timeout'
+            ? 'timeout_next_node needs timeout_seconds'
+            : `response_type ${node.response_type} has no "${outcome}" outcome — its routes are ${outcomes.map((name) => `${name}_next_node`).join(', ')}`,
+        );
+      }
+      if (node[field] === nodeName) error(field, `self-loop: ${outcome} routes back to '${nodeName}'`);
+    }
+
+    if (node.approvers.length === 0) {
+      diagnostics.push(
+        makeWarning(`${nodePath}.approvers`, 'no approvers — the run will not pause here (status "skipped", as if approved / answered)'),
+      );
+    }
+    for (const match of node.message.matchAll(QUERY_PLACEHOLDER)) {
+      if (!(match[1]! in node.input_map)) {
+        diagnostics.push(makeWarning(`${nodePath}.message`, `placeholder {${match[1]}} has no input_map entry`));
+      }
+    }
+  }
+}
 
 function validateKeyValueNodes(source: FlowSource, diagnostics: Diagnostic[]): void {
   for (const [nodeName, node] of Object.entries(source.flow.nodes)) {
@@ -476,6 +527,14 @@ function validateTopology(source: FlowSource, diagnostics: Diagnostic[]): void {
       if (fromNode.type === 'end') {
         diagnostics.push(
           makeError(`${edgePath}.from`, `'${edge.from}' is an end node — end nodes have no outgoing edges`),
+        );
+      } else if (fromNode.type === 'human-approval') {
+        diagnostics.push(
+          makeError(
+            `${edgePath}.from`,
+            `'${edge.from}' is a human-approval node — route it with approved_next_node / rejected_next_node / ` +
+              'answered_next_node / timeout_next_node, not an edge',
+          ),
         );
       } else if (fromNode.type === 'note') {
         diagnostics.push(

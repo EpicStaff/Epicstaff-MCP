@@ -33,7 +33,6 @@ describe('loadFlowDirectory', () => {
     // defaults applied
     const researcher = flow.agents['researcher']!;
     expect(researcher.max_iter).toBe(10);
-    expect(researcher.prompt_caching_enabled).toBe(true);
     expect(researcher.max_retry_limit).toBe(2);
 
     // shorthand normalization: bare tool ref → {tool, mode: 'allow'}

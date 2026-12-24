@@ -35,6 +35,7 @@ const NODE_LIST_KEYS = [
   'audio_transcription_node_list',
   'knowledge_node_list',
   'key_value_node_list',
+  'human_approval_node_list',
 ] as const;
 
 /** The read-only author / last edit of a graph or node, users named as in the editor. */

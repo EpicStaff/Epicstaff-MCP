@@ -7,6 +7,7 @@
  * references are collected as `{kind: 'local', name}` or
  * `{kind: 'existing', remoteName}`.
  */
+import { APPROVAL_OUTCOMES } from '../models/nodes/human-approval-node.js';
 import { makeError, type Diagnostic } from './diagnostics.js';
 import type {
   EntityRef,
@@ -223,6 +224,13 @@ export function resolveFlow(source: FlowSource): ResolvedFlow {
       }
       case 'knowledge-retriever': {
         resolveEntity(node.collection, 'knowledge', `${basePath}.collection`);
+        break;
+      }
+      case 'human-approval': {
+        for (const outcome of APPROVAL_OUTCOMES) {
+          const target = node[`${outcome}_next_node`];
+          if (target !== undefined) resolveNodeName(target, `${basePath}.${outcome}_next_node`);
+        }
         break;
       }
       default:

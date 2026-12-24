@@ -14,13 +14,14 @@ import type {
 import type { AgentNodeTaskUi, AgentNodeTaskWrite } from '../models/nodes/agent-node.js';
 import {
   normalizeCdtSectionColor,
-  systemOnePromptFields,
+  decisionPromptFields,
   type CdtConditionGroupWrite,
   type ClassificationDecisionTableNodeWrite,
   type PromptConfigWrite,
 } from '../models/nodes/classification-decision-table-node.js';
 import { storageGrantsToPayload } from '../models/nodes/storage-grants.js';
 import type { DecisionTableConditionGroupWrite, DecisionTableNodeWrite } from '../models/nodes/decision-table-node.js';
+import { APPROVAL_OUTCOMES, type HumanApprovalNodeWrite } from '../models/nodes/human-approval-node.js';
 import type { BulkEdgeCreate, BulkEdgeUpdate } from '../models/nodes/edge.js';
 import type { ScheduleBlockWrite } from '../models/nodes/schedule-trigger-node.js';
 import { isPythonCodeBlockSaved } from './cdt-python-code-block.js';
@@ -32,6 +33,7 @@ import type {
   GraphEdgeState,
   GraphNode,
   GraphState,
+  HumanApprovalGraphNode,
   ScheduleTriggerGraphNode,
 } from './graph-state.js';
 import { toNodeMetadata, toNoteMetadata } from './metadata.js';
@@ -97,6 +99,35 @@ function buildDecisionTableNodePayload(
     ...(nextError.tempId ? { next_error_node_temp_id: nextError.tempId } : {}),
     metadata: toNodeMetadata(node),
   };
+}
+
+function buildHumanApprovalNodePayload(
+  node: HumanApprovalGraphNode,
+  graphId: number,
+  allNodes: GraphNode[],
+  idMap: Map<string, number>
+): HumanApprovalNodeWrite {
+  const { routes, approver_user_ids, ...settings } = node.data;
+  const routeFields = Object.fromEntries(
+    APPROVAL_OUTCOMES.flatMap((outcome) => {
+      const resolved = resolveNodeRef(routes[outcome] ?? null, allNodes, idMap);
+      return [
+        [`${outcome}_next_node_id`, resolved.backendId],
+        ...(resolved.tempId ? [[`${outcome}_next_node_temp_id`, resolved.tempId]] : []),
+      ];
+    })
+  );
+  return {
+    graph: graphId,
+    node_name: node.node_name,
+    input_map: node.input_map || {},
+    output_variable_path: node.output_variable_path || null,
+    ...settings,
+    // Emails were resolved by the pusher (resolveApprovers).
+    approver_user_ids: approver_user_ids as number[],
+    ...routeFields,
+    metadata: toNodeMetadata(node),
+  } as HumanApprovalNodeWrite;
 }
 
 function buildScheduleBlock(node: ScheduleTriggerGraphNode): ScheduleBlockWrite {
@@ -231,7 +262,7 @@ function buildCdtNodePayload(
     result_variable: config.result_variable ?? '',
     variable_mappings: config.variable_mappings ?? {},
     // Divergence: the frontend defaults kind to 'llm'; sent only as read, since a wrong kind is a 400.
-    ...systemOnePromptFields(config),
+    ...decisionPromptFields(config),
   }));
 
   return {
@@ -409,6 +440,7 @@ export function buildBulkSavePayload(options: BuildBulkSavePayloadOptions): Bulk
       .map((node) => node.backendId!)
       .filter((id) => id != null),
     key_value_node_ids: nodeDiff.keyValueNodes.toDelete.map((node) => node.backendId!).filter((id) => id != null),
+    human_approval_node_ids: nodeDiff.humanApprovalNodes.toDelete.map((node) => node.backendId!).filter((id) => id != null),
     edge_ids: connectionDiff.toDelete.map((edge) => edge.backendId).filter((id): id is number => id != null),
   };
 
@@ -545,6 +577,9 @@ export function buildBulkSavePayload(options: BuildBulkSavePayloadOptions): Bulk
       entries: node.data?.entries ?? [],
       metadata: toNodeMetadata(node),
     })),
+    human_approval_node_list: nodeItems(nodeDiff.humanApprovalNodes, (node) =>
+      buildHumanApprovalNodePayload(node, graphId, desired.nodes, idMap)
+    ),
     edge_list: [...edgeList, ...edgeUpdateList],
     deleted,
   };

@@ -52,6 +52,8 @@ class MockBackend {
   keyValueTables: Array<{ id: number; name: string }> = [];
   /** SandboxVenvBindingViewSet rows (`venvs/` answers with a `result` envelope). */
   venvs: Array<{ id: number; name: string; libs: unknown[]; status: string; error: string | null }> = [];
+  /** Active members of the organization (`admin/memberships/`). */
+  members: Array<{ id: number; email: string }> = [];
   availableRags = new Map<number, Array<{ rag_id: number; rag_type: string; rag_status: string; created_at: string }>>();
 
   private id(): number {
@@ -111,6 +113,13 @@ class MockBackend {
     }
     if (/^GET \/api\/source-collections\/\d+\/available-rags\/$/.test(key)) {
       return { status: 200, body: this.availableRags.get(Number(path.split('/')[3])) ?? [] };
+    }
+    if (key === 'GET /api/admin/memberships/') {
+      const search = (url.searchParams.get('search') ?? '').toLowerCase();
+      const results = this.members
+        .filter((member) => member.email.includes(search) && url.searchParams.get('org_ids') === '1')
+        .map((user) => ({ id: user.id + 1000, org: { id: 1, name: 'Mock Org' }, user }));
+      return { status: 200, body: { count: results.length, next: null, previous: null, results } };
     }
     if (key === 'GET /api/auth/api-key/validate/') return { status: 200, body: { active: true } };
     if (key === 'GET /api/profile/')
@@ -519,11 +528,9 @@ describe('push pipeline (mock backend)', () => {
     const agentCreate = backend.received.find((r) => r.path === '/api/agent-definitions/' && r.method === 'POST')!;
     const agentBody = agentCreate.body as {
       llm_config: number;
-      prompt_caching_enabled: boolean;
       default_surfaces: Array<{ surface: number; place: string }>;
     };
     expect(typeof agentBody.llm_config).toBe('number');
-    expect(agentBody.prompt_caching_enabled).toBe(true);
     expect(agentCreate.body).not.toHaveProperty('use_default_llm_config');
     expect(typeof agentBody.default_surfaces[0]!.surface).toBe('number');
     // The backend refuses the old single `instructions` text: it travels as one named document.
@@ -949,8 +956,8 @@ describe('push pipeline (mock backend)', () => {
       await pushOnce();
 
       expect(backend.secrets.map((secret) => secret.name).sort()).toStrictEqual([
-        `es-mcp:${BOT_ENV}`,
-        `es-mcp:${OPENAI_ENV}`,
+        `es-mcp.${BOT_ENV}`,
+        `es-mcp.${OPENAI_ENV}`,
       ]);
       const secretCalls = backend.received.filter((r) => r.path === '/api/secrets/');
       // JWT-only route: never the API key.
@@ -959,8 +966,8 @@ describe('push pipeline (mock backend)', () => {
         expect(call.headers?.get('Authorization')).toBe(`Bearer ${MOCK_JWT}`);
       }
 
-      const openaiSecret = backend.secrets.find((secret) => secret.name === `es-mcp:${OPENAI_ENV}`)!;
-      const botSecret = backend.secrets.find((secret) => secret.name === `es-mcp:${BOT_ENV}`)!;
+      const openaiSecret = backend.secrets.find((secret) => secret.name === `es-mcp.${OPENAI_ENV}`)!;
+      const botSecret = backend.secrets.find((secret) => secret.name === `es-mcp.${BOT_ENV}`)!;
       const llmCreate = backend.received.find((r) => r.path === '/api/llm-configs/' && r.method === 'POST')!;
       expect(llmCreate.body).toMatchObject({ api_key_secret_id: openaiSecret.id });
       expect(llmCreate.body).not.toHaveProperty('api_key');
@@ -1036,7 +1043,7 @@ describe('push pipeline (mock backend)', () => {
         () => null,
         (error: unknown) => error as Error,
       );
-      expect(failure?.message).toContain(`es-mcp:${OPENAI_ENV}`);
+      expect(failure?.message).toContain(`es-mcp.${OPENAI_ENV}`);
       expect(failure?.message).toContain('update_secret');
       expect(failure?.message).not.toContain('sk-test-rotated-99999999');
       expect(failure?.message).not.toContain(OPENAI_VALUE);
@@ -1078,6 +1085,56 @@ describe('push pipeline (mock backend)', () => {
     return { reconciled, entityResult, graphResult };
   }
 
+  describe('approvers of a flow that does not exist yet', () => {
+    const FLOW = `meta: { name: needs-approval }
+llm_configs: { own: { model: gpt-4o, provider: openai } }
+flow:
+  nodes:
+    __start__: { type: start }
+    Ask: { type: human-approval, message: "Go?", approvers: [Ann@example.com], approved_next_node: __end__ }
+    __end__: { type: end }
+  edges: [{ from: __start__, to: Ask }]
+`;
+    const push = async () => {
+      const context = createContext(loadConfig(ENV));
+      await context.auth.ensureAuthenticated();
+      const { client, call } = await connectTools(context);
+      try {
+        return await call('push_flow', { flow_dir: flowDir });
+      } finally {
+        await client.close();
+      }
+    };
+    const writes = () =>
+      backend.received.filter((r) => r.method !== 'GET' && !/^\/api\/(auth|profile)\//.test(r.path)).map((r) => `${r.method} ${r.path}`);
+
+    it('someone who is not a member stops the push before anything is created, and the lockfile stays as it was', async () => {
+      writeFileSync(join(flowDir, 'flow.yaml'), FLOW);
+      // The lockfile of the same flow in another organization: its graph is a 404 here.
+      backend.deletedGraphs.add(238);
+      await writeLock(flowDir, { ...createLock('needs-approval'), graphId: 238, saveVersion: 2 });
+      const before = readFileSync(join(flowDir, 'flow.lock.json'), 'utf8');
+
+      const result = await push();
+
+      expect(result.isError).toBe(true);
+      expect(result.text).toMatch(/not an active member/);
+      expect(writes()).toEqual([]);
+      expect(readFileSync(join(flowDir, 'flow.lock.json'), 'utf8')).toBe(before);
+    });
+
+    it('a member is sent by id', async () => {
+      writeFileSync(join(flowDir, 'flow.yaml'), FLOW);
+      backend.members = [{ id: 8, email: 'joann@example.com' }, { id: 7, email: 'ann@example.com' }];
+
+      const result = await push();
+
+      expect(result.isError, result.text).toBe(false);
+      const saved = backend.savedGraphPayloads[0] as { human_approval_node_list: Array<{ approver_user_ids: number[] }> };
+      expect(saved.human_approval_node_list[0]!.approver_user_ids).toEqual([7]);
+    });
+  });
+
   describe('a lockfile whose graph no longer exists', () => {
     it('GraphPusher recreates the graph with a warning instead of failing on HTTP 404', async () => {
       const first = await pushOnce();
@@ -1087,7 +1144,7 @@ describe('push pipeline (mock backend)', () => {
 
       expect(graphResult.createdGraph).toBe(true);
       expect(graphResult.graphId).not.toBe(first.graphResult.graphId);
-      expect(graphResult.warnings.join(' ')).toMatch(/no longer exists/);
+      expect(graphResult.warnings.join(' ')).toMatch(/is not in this organization/);
       // Every node is created fresh in the new graph; the lock points at the new ids only.
       expect(graphResult.nodeActions.created).toBe(4);
       const lock = (await readLock(flowDir))!;
@@ -1458,8 +1515,8 @@ describe('push pipeline (mock backend)', () => {
         name: 'EPICSTAFF_PASSWORD',
         kind: 'secret',
         action: 'ensure',
-        remoteName: 'es-mcp:EPICSTAFF_PASSWORD',
-        payload: { name: 'es-mcp:EPICSTAFF_PASSWORD', value: { $env: 'EPICSTAFF_PASSWORD' } },
+        remoteName: 'es-mcp.EPICSTAFF_PASSWORD',
+        payload: { name: 'es-mcp.EPICSTAFF_PASSWORD', value: { $env: 'EPICSTAFF_PASSWORD' } },
       });
       process.env.EPICSTAFF_PASSWORD = 'server-password';
       try {

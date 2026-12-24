@@ -1,20 +1,16 @@
 import type { ApiClient } from '../http/client.js';
-import type { AuthorshipFields, UserSummary } from '../models/authorship.js';
+import type { AuthorshipFields } from '../models/authorship.js';
 import { type BulkDeleteResponse, bulkDeleteQuery } from './bulk-delete.js';
 import { type Paginated, unwrap } from './paging.js';
 
 /**
  * Voice (realtime) model configuration API — ported from frontend
  * shared/services/realtime-llms/{openai,elevenlabs,gemini}-realtime-config.service.ts,
- * shared/services/realtime-llms/{real-time-models,real-time-model-config}.service.ts,
- * shared/services/transcription-llms/{transcription-models,transcription-config}.service.ts,
- * shared/services/realtime-voices.service.ts and the models in shared/models/realtime-voice/* and
- * shared/models/llms/transcription-config.model.ts.
+ * shared/services/realtime-voices.service.ts and the models in shared/models/realtime-voice/*.
  *
  * A voice agent talks through ONE provider-specific config (OpenAI, ElevenLabs or Gemini): org-scoped,
- * names not unique, the provider key held by an org Secret. The older `realtime-model-configs/` and
- * `realtime-transcription-model-configs/` rows are deprecated upstream (their models say so); they are
- * read here only because the org's default-model voice / transcription slots still point at them.
+ * names not unique, the provider key held by an org Secret. EpicStaff 1.8 removed the realtime model
+ * registry and the older realtime / transcription configs: `model_name` is free text now.
  */
 
 export const VOICE_PROVIDERS = ['openai', 'elevenlabs', 'gemini'] as const;
@@ -105,43 +101,6 @@ const VOICE_CONFIG_PATHS: Record<VoiceProvider, string> = {
   gemini: 'gemini-realtime-configs/',
 };
 
-/**
- * `RealtimeModel` / `GetRealtimeTranscriptionModelRequest`: the hybrid model registry (built-in rows
- * plus the org's custom ones). An OpenAI voice config's `model_name` must name a registered OpenAI
- * realtime model (OpenAIRealtimeModelNameValidationMixin).
- */
-export interface RealtimeModel {
-  id: number;
-  name: string;
-  /** Provider id (`providers/`). */
-  provider: number | null;
-  is_custom: boolean;
-  org?: number | null;
-  created_by?: UserSummary | null;
-}
-
-export interface CreateRealtimeModelRequest {
-  name: string;
-  provider: number;
-}
-
-/** Deprecated `RealtimeModelConfig` (realtime-llm-config.model.ts) — the voice default-model slot's target. */
-export interface LegacyRealtimeConfig {
-  id: number;
-  custom_name: string;
-  api_key_secret_id: number | null;
-  realtime_model: number;
-  provider_name?: string;
-}
-
-/** Deprecated `GetTranscriptionConfigRequest` — the transcription default-model slot's target. */
-export interface LegacyTranscriptionConfig {
-  id: number;
-  custom_name: string;
-  api_key_secret_id: number | null;
-  realtime_transcription_model: number;
-}
-
 export interface RealtimeVoice {
   id: string;
   name: string;
@@ -187,45 +146,6 @@ export class VoiceConfigsApi {
       body: { ids },
       query: bulkDeleteQuery(dryRun),
     });
-  }
-
-  async listRealtimeModels(): Promise<RealtimeModel[]> {
-    return unwrap(await this.client.get<Paginated<RealtimeModel> | RealtimeModel[]>('realtime-models/', { query: LIST_QUERY }));
-  }
-
-  /** Registers an org custom model (`is_custom` is stamped by the backend). */
-  async createRealtimeModel(request: CreateRealtimeModelRequest): Promise<RealtimeModel> {
-    return this.client.post('realtime-models/', { body: request });
-  }
-
-  /** Only custom models can be deleted; built-in ones answer `built_in_model_immutable`. */
-  async deleteRealtimeModel(id: number): Promise<void> {
-    await this.client.delete<void>(`realtime-models/${id}/`);
-  }
-
-  async listTranscriptionModels(): Promise<RealtimeModel[]> {
-    return unwrap(
-      await this.client.get<Paginated<RealtimeModel> | RealtimeModel[]>('realtime-transcription-models/', {
-        query: LIST_QUERY,
-      }),
-    );
-  }
-
-  async listLegacyRealtimeConfigs(): Promise<LegacyRealtimeConfig[]> {
-    return unwrap(
-      await this.client.get<Paginated<LegacyRealtimeConfig> | LegacyRealtimeConfig[]>('realtime-model-configs/', {
-        query: LIST_QUERY,
-      }),
-    );
-  }
-
-  async listLegacyTranscriptionConfigs(): Promise<LegacyTranscriptionConfig[]> {
-    return unwrap(
-      await this.client.get<Paginated<LegacyTranscriptionConfig> | LegacyTranscriptionConfig[]>(
-        'realtime-transcription-model-configs/',
-        { query: LIST_QUERY },
-      ),
-    );
   }
 
   async getVoices(): Promise<RealtimeVoicesMap> {

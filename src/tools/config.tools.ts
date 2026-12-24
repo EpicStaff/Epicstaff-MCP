@@ -14,7 +14,6 @@ import {
 import { QuickstartApi } from '../api/quickstart.js';
 import { RecycleBinApi } from '../api/recycle-bin.js';
 import { SecretsApi } from '../api/secrets.js';
-import { VoiceConfigsApi } from '../api/voice-configs.js';
 import { credentialEnvName } from '../flow-source/schema/common.js';
 import { runTool } from './auth-org.tools.js';
 import {
@@ -30,14 +29,14 @@ import {
  * Model configuration: LLM configs, embedding configs, the org's default models, deployment
  * settings and the provider quickstart. Credentials are never tool arguments: a provider key comes
  * from an environment variable of the MCP server (`api_key_env`, stored as the org Secret
- * `es-mcp:<ENV>`) or from an existing org Secret (`api_key_secret`).
+ * `es-mcp.<ENV>`) or from an existing org Secret (`api_key_secret`).
  */
 
 const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 const apiKeyEnvSchema = credentialEnvName(
   'Environment variable of the MCP server holding the provider API key. Stored as the org Secret ' +
-    '"es-mcp:<ENV>" (reused when it already holds that value); the key itself never appears in a tool call.',
+    '"es-mcp.<ENV>" (reused when it already holds that value); the key itself never appears in a tool call.',
 );
 
 const apiKeySecretSchema = idOrName.describe('An existing org Secret (list_secrets) holding the provider API key: id or name.');
@@ -116,10 +115,25 @@ const llmConfigFieldsShape = {
     .describe('Reasoning effort for models that support it (the backend refuses levels the model lacks).'),
   input_cost_per_token: z.number().min(0).nullable().optional().describe('USD per prompt token; set with output_cost_per_token.'),
   output_cost_per_token: z.number().min(0).nullable().optional().describe('USD per completion token; set with input_cost_per_token.'),
+  cache_read_cost_per_token: z
+    .number()
+    .min(0)
+    .nullable()
+    .optional()
+    .describe('USD per prompt token read from the provider\'s cache; needs both base prices.'),
+  cache_write_cost_per_token: z
+    .number()
+    .min(0)
+    .nullable()
+    .optional()
+    .describe('USD per prompt token written to the provider\'s cache; needs both base prices.'),
   parameters: z
     .record(z.string(), z.unknown())
     .optional()
-    .describe('Any other model setting by its catalog name (top_k, verbosity, logit_bias, …); null removes one.'),
+    .describe(
+      'Any other model setting by its catalog name (top_k, verbosity, logit_bias, …); null removes one. ' +
+        'cache_control: true turns on prompt caching for models that offer it (it was an agent setting before 1.8).',
+    ),
   connection: connectionSchema,
   extra_headers: z.record(z.string(), z.string()).optional().describe('Extra HTTP headers sent to the provider.'),
   is_visible: z.boolean().optional().describe('Whether the config is offered in pickers.'),
@@ -132,7 +146,6 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
   const llm = new LlmApi(context.client);
   const quickstart = new QuickstartApi(context.client);
   const timeoutLimits = new ExecutionTimeoutLimitsApi(context.client);
-  const voice = new VoiceConfigsApi(context.client);
   // Built per call: registration must not touch context.auth (it throws when unconfigured).
   const secrets = (): SecretsApi => new SecretsApi(context.client, context.auth);
 
@@ -158,23 +171,6 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
     const index = buildModelIndex(...(await Promise.all([llm.listEmbeddingModels(), llm.listProviders()])));
     return lookupModelId(index, 'Embedding model', ref, provider, 'list_embedding_configs (models)');
   }
-
-  const resolveLegacyVoiceConfig = (ref: number | string): Promise<number> =>
-    resolveNamedRef(
-      ref,
-      'Legacy realtime config',
-      () => voice.listLegacyRealtimeConfigs(),
-      (config) => config.id,
-      (config) => config.custom_name,
-    );
-  const resolveLegacyTranscriptionConfig = (ref: number | string): Promise<number> =>
-    resolveNamedRef(
-      ref,
-      'Legacy transcription config',
-      () => voice.listLegacyTranscriptionConfigs(),
-      (config) => config.id,
-      (config) => config.custom_name,
-    );
 
   /** `api_key_secret_id` for the api_key_env / api_key_secret pair (see {@link resolveCredential}). */
   const resolveApiKey = (
@@ -470,11 +466,6 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
           // hide the rest of the settings.
           quickstart.getStatus().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error)))),
         ]);
-        // The legacy voice / transcription lists are read only when their slot is set.
-        const [legacyVoiceConfigs, legacyTranscriptionConfigs] = await Promise.all([
-          defaults.voice_llm_config === null ? [] : voice.listLegacyRealtimeConfigs(),
-          defaults.transcription_llm_config === null ? [] : voice.listLegacyTranscriptionConfigs(),
-        ]);
         const nameMap = (rows: Array<{ id: number; custom_name: string }>) =>
           new Map(rows.map((row) => [row.id, row.custom_name]));
         const configName = nameMap(configs);
@@ -484,8 +475,6 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
           default_models: {
             ...Object.fromEntries(DEFAULT_MODEL_LLM_SLOTS.map((slot) => [slot, named(defaults[slot], configName)])),
             embedding_config: named(defaults.embedding_config, nameMap(embeddingConfigs)),
-            voice_llm_config: named(defaults.voice_llm_config, nameMap(legacyVoiceConfigs)),
-            transcription_llm_config: named(defaults.transcription_llm_config, nameMap(legacyTranscriptionConfigs)),
           },
           execution_timeout_limits: limits,
           recycle_bin_retention_days: binSettings.retention_days,
@@ -508,9 +497,7 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
       description:
         'Set the active organization\'s default model per role (needs LLM-config update permission). Each slot takes an ' +
         'LLM config (embedding_config: an embedding config) by id or name, or null to unset it; slots you omit ' +
-        'keep their value. voice_llm_config / transcription_llm_config are legacy slots: they take a legacy realtime ' +
-        '/ transcription config (list_voice_configs include_legacy) — a voice agent talks through its own voice ' +
-        'config (set_agent_voice), not through these.',
+        'keep their value. Voice has no default: an agent talks through its own voice config (set_agent_voice).',
       inputSchema: {
         agent_llm_config: idOrName
           .nullable()
@@ -525,14 +512,6 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
           .nullable()
           .optional()
           .describe('Default embedder — knowledge collections index with it when they name none.'),
-        voice_llm_config: idOrName
-          .nullable()
-          .optional()
-          .describe('Legacy default voice config: a legacy realtime config by id or name (list_voice_configs include_legacy).'),
-        transcription_llm_config: idOrName
-          .nullable()
-          .optional()
-          .describe('Legacy default transcription config: id or name (list_voice_configs include_legacy).'),
       },
     },
     async (slots) =>
@@ -547,16 +526,6 @@ export function registerConfigTools(server: McpServer, context: AppContext): voi
         if (slots.embedding_config !== undefined) {
           request.embedding_config =
             slots.embedding_config === null ? null : await resolveEmbeddingConfig(slots.embedding_config);
-        }
-        if (slots.voice_llm_config !== undefined) {
-          request.voice_llm_config =
-            slots.voice_llm_config === null ? null : await resolveLegacyVoiceConfig(slots.voice_llm_config);
-        }
-        if (slots.transcription_llm_config !== undefined) {
-          request.transcription_llm_config =
-            slots.transcription_llm_config === null
-              ? null
-              : await resolveLegacyTranscriptionConfig(slots.transcription_llm_config);
         }
         if (Object.keys(request).length === 0) throw new Error('Nothing to change — pass at least one slot.');
         return llm.updateDefaultModels(request);

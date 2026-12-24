@@ -5,7 +5,9 @@
  *   npm run build && npx tsx _stress/regression/run.mts
  *
  * Environment (nothing else is read; no ids, model ids or paths are hardcoded):
- *   EPICSTAFF_BASE_URL, EPICSTAFF_USERNAME, EPICSTAFF_PASSWORD   instance + test user (required)
+ *   EPICSTAFF_BASE_URL, EPICSTAFF_USERNAME, EPICSTAFF_PASSWORD   instance + test user (required); the user
+ *                            must be a member of the organization (superadmin access is not enough to approve).
+ *                            Unset EPICSTAFF_API_TOKEN: the suite checks the login and key flow.
  *   STRESS_OPENAI_KEY        provider key for the LLM steps (required; stored as an org secret)
  *   REG_LLM_MODEL            model name   (default gpt-4o-mini)
  *   REG_LLM_PROVIDER         provider     (default openai)
@@ -68,7 +70,8 @@ for (const template of readdirSync(TEMPLATES)) {
       .replaceAll('__RUN__', RUN)
       .replaceAll('__MODEL__', MODEL)
       .replaceAll('__PROVIDER__', PROVIDER)
-      .replaceAll('__KEY_ENV__', 'STRESS_OPENAI_KEY'),
+      .replaceAll('__KEY_ENV__', 'STRESS_OPENAI_KEY')
+      .replaceAll('__APPROVER__', process.env.EPICSTAFF_USERNAME ?? ''),
   );
 }
 /** Scratch dir of a template: `flow('reg-core')` → out/run-<id>/flows/reg-core-<id>. */
@@ -903,6 +906,17 @@ flow:
   await step(server, 'cov: delete_llm_config dry_run deletes nothing', 'delete_llm_config', { config: `${prefix}-llm`, dry_run: true }, (response) =>
     (response.ok && response.data.dry_run === true && response.data.deleted_ids.length === 0) || failure(response),
   );
+  // Decision configs (EpicStaff 1.8): one linked to the LLM config, so no decision provider key is needed.
+  await step(server, 'cov: list_decision_configs include_models', 'list_decision_configs', { include_models: true }, (response) =>
+    (response.ok && response.data.providers.some((entry: { takes?: string }) => entry.takes === 'llm_config')) || failure(response),
+  );
+  await step(server, 'cov: create_decision_config (linked LLM)', 'create_decision_config', { name: `${prefix}-decision`, provider: 'llm', llm_config: `${prefix}-llm` }, (response) =>
+    (response.ok && response.data.config.llm_config === llm.data?.config?.id) || failure(response),
+  );
+  await step(server, 'cov: update_decision_config', 'update_decision_config', { config: `${prefix}-decision`, name: `${prefix}-decision-2` });
+  await step(server, 'cov: delete_decision_config', 'delete_decision_config', { config: `${prefix}-decision-2` }, (response) =>
+    (response.ok && response.data.deleted_count === 1) || failure(response),
+  );
   await step(server, 'cov: delete_llm_config', 'delete_llm_config', { config: llm.data?.config?.id ?? -1 });
   const embeddings = await step(server, 'cov: list_embedding_configs include_models', 'list_embedding_configs', { include_models: true });
   const embeddingModel = embeddings.data?.models?.[0];
@@ -932,6 +946,46 @@ flow:
   await step(server, 'cov: get_dashboard refuses a reversed range clearly', 'get_dashboard', { view: 'usage', from: '2026-12-10', to: '2026-12-01' }, (response) =>
     (!response.ok && /from: Must not be after/.test(response.error ?? '')) || response.text.slice(0, 300),
   );
+  // Spend limits and model policy (EpicStaff 1.8): the stored values are sent back, so nothing changes.
+  const spend = await step(server, 'cov: get_spend_limits', 'get_spend_limits', {}, (response) =>
+    (response.ok && response.data.periods.length === 4) || failure(response),
+  );
+  const yearLimit = spend.data?.limits?.year ?? null;
+  await step(server, 'cov: update_spend_limits (current value re-sent)', 'update_spend_limits', { year: yearLimit === null ? null : Number(yearLimit), confirm: true }, (response) =>
+    (response.ok && response.data.limits.year === yearLimit) || failure(response),
+  );
+  const policy = await step(server, 'cov: admin_get_model_policy', 'admin_get_model_policy', { organization: orgId ?? -1, selectable_kind: 'decision' }, (response) =>
+    (response.ok && Array.isArray(response.data.selectable)) || failure(response),
+  );
+  const customModels: boolean = policy.data?.policy?.custom_models_allowed ?? true;
+  await step(server, 'cov: admin_update_model_policy (current value re-sent)', 'admin_update_model_policy', { organization: orgId ?? -1, custom_models_allowed: customModels, confirm: true }, (response) =>
+    (response.ok && response.data.policy.custom_models_allowed === customModels) || failure(response),
+  );
+
+  // Human approval (EpicStaff 1.8): the run pauses, the test user approves, the run goes on.
+  const approvalFlow = await step(server, 'cov: push a human-approval flow (approver by email)', 'push_flow', { flow_dir: flow('reg-approval') });
+  trackGraph(approvalFlow);
+  await step(server, 'cov: a repush of the approval flow changes nothing', 'push_flow', { flow_dir: flow('reg-approval') }, (response) =>
+    (response.ok && response.data.saveVersion === approvalFlow.data?.saveVersion) || json(response.data ?? response.error).slice(0, 300),
+  );
+  const approvalRun = await step(server, 'cov: run the approval flow', 'run_flow', { graph_id: approvalFlow.data?.graphId ?? -1, initial_state: { item: 'offer' } });
+  const approvalSession: number = approvalRun.data?.session_id ?? -1;
+  let request: { id: number; message: string } | undefined;
+  for (let tries = 0; approvalSession > 0 && tries < 40 && request === undefined; tries += 1) {
+    await sleep(3000);
+    const pending = await server.call('list_approval_requests', { search: `reg-approval-${RUN}` });
+    request = pending.data?.requests?.find((row: { session_id: number }) => row.session_id === approvalSession);
+  }
+  await step(server, 'cov: list_approval_requests shows the paused run', 'list_approval_requests', {}, () =>
+    request?.message === 'Send offer?' || `request: ${json(request)}`,
+  );
+  await step(server, 'cov: decide_approval_request', 'decide_approval_request', { request_id: request?.id ?? -1, decision: 'approved', confirm: true }, (response) =>
+    (response.ok && response.data.request.status === 'approved') || failure(response),
+  );
+  const approvalDone = await waitForSession(server, approvalSession, approvalSession > 0 ? 90_000 : 0);
+  const approvalVariables = await finalVariables(server, approvalSession);
+  assertion('cov: the approved run took the approved route', 'get_session', approvalDone.data?.status === 'end' && approvalVariables.sent === 'sent',
+    `status=${approvalDone.data?.status} sent=${json(approvalVariables.sent)}`);
   skip('cov: quickstart', 'run_quickstart', 'creates backend-named configs (and possibly realtime ones) the suite cannot attribute and remove');
 
   // Key-value tables.

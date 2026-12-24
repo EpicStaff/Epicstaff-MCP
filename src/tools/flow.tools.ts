@@ -22,7 +22,7 @@ import { KeyValueTablesApi } from '../api/key-value-tables.js';
 import { EntityPusher } from '../pusher/entities.js';
 import { resolveRagRefs } from '../pusher/rag-refs.js';
 import { resolveFlowRefs } from '../pusher/flow-refs.js';
-import { GraphPusher, lockedGraphMismatch, reconcileLockedGraph } from '../pusher/graph.js';
+import { GraphPusher, lockedGraphMismatch, reconcileLockedGraph, resolveNewFlowApprovers } from '../pusher/graph.js';
 import { prepareRestoreState } from '../pusher/restore.js';
 import { err, ok, toContent } from '../util/result.js';
 import { runTool } from './auth-org.tools.js';
@@ -454,8 +454,8 @@ export function registerFlowTools(server: McpServer, context: AppContext): void 
                 graphId: lock.graphId,
                 wouldDo: 'recreate graph + all nodes/edges',
                 warning:
-                  `Graph #${lock.graphId} recorded in flow.lock.json no longer exists (deleted, or the lockfile comes ` +
-                  'from another EpicStaff instance) — push_flow will create a new graph and re-verify the locked entity ids.',
+                  `Graph #${lock.graphId} recorded in flow.lock.json is not in this organization (deleted, or the lockfile comes ` +
+                  'from another organization or EpicStaff instance) — push_flow will create a new graph and re-verify the locked entity ids.',
               },
             };
           }
@@ -505,7 +505,7 @@ export function registerFlowTools(server: McpServer, context: AppContext): void 
     async ({ flow_dir, force, rename }) =>
       runTool(() => flowDirPushes.runExclusive(flowDirKey(flow_dir), async () => {
         await context.auth.ensureAuthenticated();
-        await context.org.requireActiveOrg();
+        const orgId = await context.org.requireActiveOrg();
 
         const artifact = await compileFlow(flow_dir);
         if (hasErrors(artifact.diagnostics)) {
@@ -525,6 +525,7 @@ export function registerFlowTools(server: McpServer, context: AppContext): void 
         });
         lock = reconciled.lock;
         const warnings: string[] = reconciled.warning ? [reconciled.warning] : [];
+        if (lock.graphId === null) await resolveNewFlowApprovers(context, orgId, artifact.graph);
 
         const entityPusher = new EntityPusher(context);
         const entityResult = await entityPusher.push(artifact, lock, {

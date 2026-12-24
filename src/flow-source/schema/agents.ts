@@ -82,15 +82,13 @@ export const agentDefinitionSchema = z
       .positive()
       .optional()
       .describe('Maximum execution time per run, in seconds. Unlimited when omitted.'),
+    /** Moved to the LLM config in EpicStaff 1.8 — parsed loosely so the compiler can warn instead of refusing. */
     prompt_caching_enabled: z
-      .boolean()
+      .unknown()
       .optional()
-      .describe(
-        'Send prompt-cache markers on Claude models that take them (the backend turns it off for other models). ' +
-          'The first call of a prompt costs 25% more on input, repeats within 5 minutes 5–10%. Default off.',
-      ),
+      .describe('Removed in EpicStaff 1.8, ignored with a warning: set params: { cache_control: true } on the LLM config.'),
     /** Removed in EpicStaff 1.7 — parsed loosely so the compiler can warn instead of refusing an older source. */
-    cache: z.unknown().optional().describe(`${REMOVED_IN_1_7} (tool-result caching; see prompt_caching_enabled).`),
+    cache: z.unknown().optional().describe(`${REMOVED_IN_1_7} (tool-result caching).`),
     max_retry_limit: z
       .number()
       .int()

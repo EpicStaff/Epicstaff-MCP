@@ -36,13 +36,11 @@ export interface AgentDefinition extends AuthorshipFields {
   fallback_llm_config: number | null;
   default_surfaces: AgentDefaultSurface[];
   metadata: Record<string, unknown>;
-  /** Agent group (an `agent-labels/` id); null = ungrouped. */
-  group: number | null;
+  /** Agent labels (`agent-labels/` ids). */
+  labels: number[];
   max_iter: number;
   max_rpm: number;
   max_execution_time: number;
-  /** EpicStaff 1.7: prompt-cache markers on Claude models that take them. */
-  prompt_caching_enabled: boolean;
   max_retry_limit: number;
   default_temperature: number | null;
   /** Read-only creation time; null for agents created before it was recorded. */
@@ -63,11 +61,10 @@ export interface CreateAgentDefinitionRequest {
   fallback_llm_config?: number | null;
   default_surfaces?: AgentDefaultSurface[];
   metadata?: Record<string, unknown>;
-  group?: number | null;
+  labels?: number[];
   max_iter?: number;
   max_rpm?: number;
   max_execution_time?: number;
-  prompt_caching_enabled?: boolean;
   max_retry_limit?: number;
   default_temperature?: number | null;
 }

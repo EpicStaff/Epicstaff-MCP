@@ -2,6 +2,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { AppContext } from '../context.js';
 import { registerAuthOrgTools } from './auth-org.tools.js';
 import { registerFlowTools } from './flow.tools.js';
+import { registerApprovalTools } from './approval.tools.js';
+import { registerDecisionConfigTools } from './decision-config.tools.js';
 import { registerRunTools } from './run.tools.js';
 import { registerReferenceTools } from './reference.tools.js';
 import { registerUiTools } from './ui.tools.js';
@@ -30,6 +32,7 @@ export function registerAllTools(server: McpServer, context: AppContext): void {
   registerAuthOrgTools(server, context);
   registerFlowTools(server, context);
   registerRunTools(server, context);
+  registerApprovalTools(server, context);
   registerReferenceTools(server, context);
   registerUiTools(server, context);
   registerKnowledgeTools(server, context);
@@ -37,6 +40,7 @@ export function registerAllTools(server: McpServer, context: AppContext): void {
   registerToolCatalogTools(server, context);
   registerVenvTools(server, context);
   registerConfigTools(server, context);
+  registerDecisionConfigTools(server, context);
   registerOrgDataTools(server, context);
   registerFlowHistoryTools(server, context);
   registerRecycleBinTools(server, context);

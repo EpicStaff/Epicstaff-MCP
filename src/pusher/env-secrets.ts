@@ -1,4 +1,5 @@
 import { secretTail, type SecretsApi } from '../api/secrets.js';
+import { legacySecretName } from '../compiler/template-refs.js';
 import { isReservedEnvName, readEnv } from '../config.js';
 import { logger } from '../util/logger.js';
 
@@ -30,7 +31,7 @@ export function readCredentialEnv(envName: string): string {
 
 /**
  * Store the value of environment variable `envName` as the org Secret `name`, or reuse that
- * secret. An existing one is reused only when its visible tail matches the current value; a mismatch
+ * secret (also one stored under the name older plugin versions gave it). An existing one is reused only when its visible tail matches the current value; a mismatch
  * means the value was rotated — it is not overwritten here (other flows may use the secret): the user
  * replaces it with update_secret. The value is never logged or returned.
  */
@@ -40,14 +41,14 @@ export async function ensureSecretFromEnv(
   envName: string,
 ): Promise<{ backendId: number; created: boolean }> {
   const value = readCredentialEnv(envName);
-  const existing = await secrets.findByName(name);
+  const existing = (await secrets.findByName(name)) ?? (await secrets.findByName(legacySecretName(envName)));
   if (existing) {
     if (existing.tail !== secretTail(value)) {
       // No part of either value goes into the message: it reaches the MCP client through every tool
       // that takes a credential env var.
       throw new Error(
-        `Org secret "${name}" already exists but holds a different value than ${envName}. If ${envName} was ` +
-          `rotated, replace the secret's value in place with update_secret(secret: "${name}", value_env: ` +
+        `Org secret "${existing.name}" already exists but holds a different value than ${envName}. If ${envName} was ` +
+          `rotated, replace the secret's value in place with update_secret(secret: "${existing.name}", value_env: ` +
           `"${envName}") — everything using it then gets the new value — and try again; otherwise restore the ` +
           `previous value of ${envName}.`,
       );

@@ -30,7 +30,7 @@
  *  - secrets:            `{$ref: "secrets.<ENV_NAME>"}` — one `ensure` plan per
  *    environment variable a flow reads a credential from (`llm_configs.*.api_key_env`,
  *    telegram `bot_token_env`). The pusher stores the value as an org Secret named
- *    `es-mcp:<ENV_NAME>` and substitutes its id; the value never enters a payload
+ *    `es-mcp.<ENV_NAME>` and substitutes its id; the value never enters a payload
  *    that is diffed, logged or written to the lockfile.
  *  - key-value tables:   `{$ref: "key_value_tables.<table name>"}` — one `ensure`
  *    plan per table name a key-value node uses (found by name, created if missing).
@@ -72,6 +72,7 @@
  * expected to create owner-agent surfaces with `owner_agent: null` and patch
  * the owner in a second pass (use `collectRefs` to detect the forward refs).
  */
+import { APPROVAL_OUTCOMES, type ApprovalOutcome } from '../models/nodes/human-approval-node.js';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
@@ -141,6 +142,7 @@ const NODE_COLORS: Record<GraphNodeType, string> = {
   'classification-decision-table': '#2a5bd7',
   'knowledge-retriever': '#D9D9DE',
   'key-value': '#14B8A6',
+  'human-approval': '#F43F5E',
 };
 
 const NODE_ICONS: Record<GraphNodeType, string> = {
@@ -160,6 +162,7 @@ const NODE_ICONS: Record<GraphNodeType, string> = {
   'classification-decision-table': 'ti ti-table-options',
   'knowledge-retriever': 'ti ti-books',
   'key-value': 'ti ti-database',
+  'human-approval': 'ti ti-user-check',
 };
 
 /**
@@ -190,6 +193,7 @@ const LAYOUT_TYPE_BY_NODE_TYPE: Record<GraphNodeType, string> = {
   'classification-decision-table': LAYOUT_NODE_TYPES.CLASSIFICATION_TABLE,
   'knowledge-retriever': LAYOUT_NODE_TYPES.KNOWLEDGE_RETRIEVER,
   'key-value': LAYOUT_NODE_TYPES.KEY_VALUE,
+  'human-approval': LAYOUT_NODE_TYPES.HUMAN_APPROVAL,
 };
 
 // ---------------------------------------------------------------------------
@@ -321,6 +325,8 @@ const LLM_CONFIG_COLUMNS = new Set([
   'extra_headers',
   'input_cost_per_token',
   'output_cost_per_token',
+  'cache_read_cost_per_token',
+  'cache_write_cost_per_token',
   'is_visible',
 ]);
 
@@ -549,13 +555,16 @@ function buildSurfacePlans(source: FlowSource, registry: RefRegistry): EntityPla
 /** Payload template shaped like `CreateAgentDefinitionRequest` (src/api/agent-definitions.ts). */
 function buildAgentPlans(source: FlowSource, registry: RefRegistry, diagnostics: Diagnostic[]): EntityPlan[] {
   return Object.entries(source.agents).map(([name, agent]) => {
-    for (const removed of ['cache', 'fcm_llm_config'] as const) {
+    for (const [removed, hint] of [
+      ['cache', '.'],
+      ['fcm_llm_config', '.'],
+      ['prompt_caching_enabled', '. Prompt caching is a setting of the LLM config now: params: { cache_control: true }.'],
+    ] as const) {
       if (agent[removed] !== undefined) {
         diagnostics.push(
           makeWarning(
             `agents.${name}.${removed}`,
-            `EpicStaff 1.7 removed \`${removed}\` — it is NOT sent; delete it from the source` +
-              (removed === 'cache' ? ' (prompt_caching_enabled is a different, Claude-only setting).' : '.'),
+            `EpicStaff no longer has \`${removed}\` on agents — it is NOT sent; delete it from the source${hint}`,
           ),
         );
       }
@@ -579,7 +588,6 @@ function buildAgentPlans(source: FlowSource, registry: RefRegistry, diagnostics:
       ...(agent.max_execution_time !== undefined
         ? { max_execution_time: agent.max_execution_time }
         : {}),
-      ...(agent.prompt_caching_enabled !== undefined ? { prompt_caching_enabled: agent.prompt_caching_enabled } : {}),
       max_retry_limit: agent.max_retry_limit,
     });
   });
@@ -1060,6 +1068,36 @@ async function buildGraph(
           },
         });
         break;
+
+      case 'human-approval': {
+        const routes: Partial<Record<ApprovalOutcome, string>> = {};
+        for (const outcome of APPROVAL_OUTCOMES) {
+          const target = node[`${outcome}_next_node`];
+          if (target === undefined) continue;
+          routes[outcome] = uuidOf(target);
+          pushEdge({
+            sourceNodeId: uuid,
+            targetNodeId: uuidOf(target),
+            sourcePortId: `${uuid}_human-approval-${outcome}`,
+          });
+        }
+        nodes.push({
+          ...base,
+          type: 'human-approval',
+          data: {
+            message: node.message,
+            approver_user_ids: node.approvers,
+            response_type: node.response_type,
+            choices: node.choices,
+            allow_multiple_choices: node.allow_multiple_choices,
+            allow_other_answer: node.allow_other_answer,
+            timeout_enabled: node.timeout_seconds !== undefined,
+            timeout_seconds: node.timeout_seconds ?? null,
+            routes,
+          },
+        });
+        break;
+      }
 
       default: {
         invariant(false, `unhandled node type '${(node as { type: string }).type}'`);

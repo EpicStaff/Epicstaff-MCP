@@ -15,6 +15,7 @@
  *
  * Reachability is over-approximated for leniency (see `buildAncestors`).
  */
+import { APPROVAL_OUTCOMES } from '../models/nodes/human-approval-node.js';
 import { type Diagnostic, makeError, makeWarning } from '../flow-source/diagnostics.js';
 import type { FlowSource } from '../flow-source/schema/index.js';
 import { nodeReadPaths, nodeWritePaths, type NodeReadPath } from './node-io.js';
@@ -121,7 +122,7 @@ function startInitialStateKeys(source: FlowSource): string[] {
 
 /**
  * ancestors[N] = every node that can reach N. Forward edges come from plain edges plus
- * decision-table / CDT routes. A node never counts as its own ancestor: a node's own
+ * decision-table / CDT / human-approval routes. A node never counts as its own ancestor: a node's own
  * output does not satisfy its own input.
  */
 function buildAncestors(source: FlowSource): Map<string, Set<string>> {
@@ -142,6 +143,11 @@ function buildAncestors(source: FlowSource): Map<string, Set<string>> {
     } else if (node.type === 'classification-decision-table') {
       for (const category of node.categories) add(name, category.next_node);
       if (node.default_next_node) add(name, node.default_next_node);
+    } else if (node.type === 'human-approval') {
+      for (const outcome of APPROVAL_OUTCOMES) {
+        const target = node[`${outcome}_next_node`];
+        if (target !== undefined) add(name, target);
+      }
     }
   }
 

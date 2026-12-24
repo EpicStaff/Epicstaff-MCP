@@ -9,8 +9,7 @@ import { truncateStrings } from '../src/tools/voice-agent.tools.js';
 import { connectTools, type ToolCallResult } from './helpers/mcp-harness.js';
 
 /**
- * The voice tools (voice configs, agent voice settings, voice channels, chat history and the
- * default-model voice slots) over the real MCP path — Zod parsing included — against an in-process
+ * The voice tools (voice configs, agent voice settings, voice channels, chat history) over the real MCP path — Zod parsing included — against an in-process
  * mock backend that records every request.
  */
 const ENV = { EPICSTAFF_BASE_URL: 'http://es.mock', EPICSTAFF_USERNAME: 'dev@example.com', EPICSTAFF_PASSWORD: 'pw' };
@@ -113,7 +112,7 @@ describe('voice tools (mock backend)', () => {
     const storedSecrets: unknown[] = [];
     route('GET /api/secrets/', () => ({ status: 200, body: page(storedSecrets) }));
     route('POST /api/secrets/', () => {
-      const secret = { id: 21, name: 'es-mcp:VOICE_TEST_KEY', tail: '9876' };
+      const secret = { id: 21, name: 'es-mcp.VOICE_TEST_KEY', tail: '9876' };
       storedSecrets.push(secret);
       return { status: 201, body: secret };
     });
@@ -123,12 +122,12 @@ describe('voice tools (mock backend)', () => {
       provider: 'openai',
       name: 'oa-voice',
       api_key_env: 'VOICE_TEST_KEY',
-      transcription_api_key_secret: 'es-mcp:VOICE_TEST_KEY',
+      transcription_api_key_secret: 'es-mcp.VOICE_TEST_KEY',
       voice_recognition_prompt: 'Expect product names',
     });
 
     expect(result.isError, result.text).toBe(false);
-    expect(requests('POST', '/api/secrets/')[0]?.body).toEqual({ name: 'es-mcp:VOICE_TEST_KEY', value: SECRET_VALUE });
+    expect(requests('POST', '/api/secrets/')[0]?.body).toEqual({ name: 'es-mcp.VOICE_TEST_KEY', value: SECRET_VALUE });
     expect(requests('POST', '/api/openai-realtime-configs/')[0]?.body).toEqual({
       custom_name: 'oa-voice',
       api_key_secret_id: 21,
@@ -192,88 +191,16 @@ describe('voice tools (mock backend)', () => {
     expect(body.data.skipped).toEqual([{ id: 11, reason: 'in_use_restricted' }]);
   });
 
-  it('list_voice_configs merges the providers and adds models, voices and legacy configs on request', async () => {
+  it('list_voice_configs merges the providers and adds the voices on request', async () => {
     seedCatalog();
-    route('GET /api/realtime-models/', { status: 200, body: page([{ id: 1, name: 'gpt-realtime-1.5', provider: 5, is_custom: false }]) });
-    route('GET /api/realtime-transcription-models/', { status: 200, body: page([{ id: 2, name: 'whisper-1', provider: 5, is_custom: false }]) });
-    route('GET /api/providers/', { status: 200, body: page([{ id: 5, name: 'openai' }]) });
-    route('GET /api/realtime-model-configs/', { status: 200, body: page([{ id: 40, custom_name: 'old-voice', realtime_model: 1, api_key_secret_id: null }]) });
-    route('GET /api/realtime-transcription-model-configs/', { status: 200, body: page([]) });
 
-    const { body } = await call('list_voice_configs', { include_models: true, include_voices: true, include_legacy: true });
+    const { body } = await call('list_voice_configs', { include_voices: true });
 
     expect(body.data.configs).toEqual([
       expect.objectContaining({ provider: 'openai', id: 11, name: 'oa-voice', has_api_key: true, has_transcription_api_key: false }),
       expect.objectContaining({ provider: 'gemini', id: 12, name: 'gm-voice' }),
     ]);
-    expect(body.data.models.realtime).toEqual([{ id: 1, name: 'gpt-realtime-1.5', provider: 'openai', is_custom: false }]);
     expect(body.data.voices.gemini).toEqual(['Puck']);
-    expect(body.data.legacy.realtime_configs).toEqual([{ id: 40, name: 'old-voice', model: 1, provider: null, has_api_key: false }]);
-  });
-
-  it('create_voice_model registers a custom model under the provider id', async () => {
-    route('GET /api/providers/', { status: 200, body: page([{ id: 5, name: 'openai' }, { id: 6, name: 'gemini' }]) });
-    route('POST /api/realtime-models/', (request) => ({ status: 201, body: { id: 9, is_custom: true, ...(request.body as object) } }));
-
-    const { body } = await call('create_voice_model', { provider: 'openai', name: ' gpt-realtime ' });
-
-    expect(requests('POST', '/api/realtime-models/')[0]?.body).toEqual({ name: 'gpt-realtime', provider: 5 });
-    expect(body.data.model).toEqual({ id: 9, name: 'gpt-realtime', provider: 'openai', is_custom: true });
-  });
-
-  it('delete_voice_model resolves names among custom models only', async () => {
-    route('GET /api/realtime-models/', {
-      status: 200,
-      body: page([
-        { id: 1, name: 'gpt-realtime-1.5', provider: 5, is_custom: false },
-        { id: 9, name: 'gpt-realtime', provider: 5, is_custom: true },
-      ]),
-    });
-    route('DELETE /api/realtime-models/9/', { status: 204 });
-
-    const refused = await call('delete_voice_model', { model: 'gpt-realtime-1.5' });
-    expect(refused.body.error).toMatch(/not found/);
-
-    const { isError } = await call('delete_voice_model', { model: 'gpt-realtime' });
-    expect(isError).toBe(false);
-    expect(requests('DELETE', '/api/realtime-models/9/')).toHaveLength(1);
-  });
-
-  // ----- default-model voice slots ------------------------------------------------------
-
-  it('update_default_models resolves the legacy voice and transcription slots by name', async () => {
-    route('GET /api/realtime-model-configs/', { status: 200, body: page([{ id: 40, custom_name: 'old-voice', realtime_model: 1, api_key_secret_id: null }]) });
-    route('PUT /api/default-models/', (request) => ({ status: 200, body: request.body }));
-
-    await call('update_default_models', { voice_llm_config: 'old-voice', transcription_llm_config: null });
-
-    expect(requests('PUT', '/api/default-models/')[0]?.body).toEqual({ voice_llm_config: 40, transcription_llm_config: null });
-  });
-
-  it('get_settings names the legacy voice slot and reads the transcription list only when its slot is set', async () => {
-    route('GET /api/default-models/', {
-      status: 200,
-      body: {
-        agent_llm_config: null,
-        flow_assistant_llm_config: null,
-        cdt_llm_config: null,
-        embedding_config: null,
-        voice_llm_config: 40,
-        transcription_llm_config: null,
-      },
-    });
-    route('GET /api/llm-configs/', { status: 200, body: page([]) });
-    route('GET /api/embedding-configs/', { status: 200, body: page([]) });
-    route('GET /api/execution-timeout-limits/', { status: 200, body: { default_seconds: 60 } });
-    route('GET /api/recycle-bin/settings/', { status: 200, body: { retention_days: 30 } });
-    route('GET /api/quickstart/', { status: 200, body: { supported_providers: [], last_config: null, is_synced: false } });
-    route('GET /api/realtime-model-configs/', { status: 200, body: page([{ id: 40, custom_name: 'old-voice', realtime_model: 1, api_key_secret_id: null }]) });
-
-    const { body } = await call('get_settings');
-
-    expect(body.data.default_models.voice_llm_config).toEqual({ id: 40, name: 'old-voice' });
-    expect(body.data.default_models.transcription_llm_config).toBeNull();
-    expect(requests('GET', '/api/realtime-transcription-model-configs/')).toHaveLength(0);
   });
 
   // ----- agent voice settings ------------------------------------------------------------
@@ -307,20 +234,22 @@ describe('voice tools (mock backend)', () => {
     });
   });
 
-  it('set_agent_voice refuses a voice the provider lacks — including a stale one on a provider switch', async () => {
+  it('set_agent_voice refuses a voice the provider lacks, and drops a stale one on a provider switch', async () => {
     seedCatalog();
     route('GET /api/realtime-agent-definitions/7/', {
       status: 200,
       body: { agent_definition: 7, openai_config: 11, elevenlabs_config: null, gemini_config: null, voice: 'alloy' },
     });
+    route('PATCH /api/realtime-agent-definitions/7/', (request) => ({ status: 200, body: { agent_definition: 7, ...(request.body as object) } }));
+
+    const refused = await call('set_agent_voice', { agent: 7, provider: 'gemini', config: 'gm-voice', voice: 'alloy' });
+    expect(refused.body.error).toMatch(/gemini has no voice "alloy".*Puck/);
+    expect(requests('PATCH', '/api/realtime-agent-definitions/7/')).toHaveLength(0);
 
     const switched = await call('set_agent_voice', { agent: 7, provider: 'gemini', config: 'gm-voice' });
-    expect(switched.body.error).toMatch(/gemini has no voice "alloy" \(the current voice\).*Puck/);
-
-    const eleven = await call('set_agent_voice', { agent: 7, provider: 'elevenlabs', config: 1 });
-    expect(eleven.body.error).toMatch(/ElevenLabs takes a free-form voice id/);
-
-    expect(received.filter((request) => request.method === 'PATCH' || request.method === 'POST')).toHaveLength(0);
+    expect(switched.isError, JSON.stringify(switched.body)).toBe(false);
+    // '' = the provider's default voice.
+    expect(requests('PATCH', '/api/realtime-agent-definitions/7/')[0]?.body).toMatchObject({ gemini_config: 12, openai_config: null, voice: '' });
   });
 
   it('set_agent_voice provider: null switches voice off with a PATCH of all three configs', async () => {
@@ -380,7 +309,6 @@ describe('voice tools (mock backend)', () => {
     name: 'Hotline',
     channel_type: 'twilio',
     token: CHANNEL_TOKEN,
-    realtime_agent: null,
     realtime_agent_definition: 7,
     is_enabled: true,
     twilio,
@@ -403,7 +331,7 @@ describe('voice tools (mock backend)', () => {
     seedCatalog();
     route('GET /api/realtime-agent-definitions/7/', { status: 200, body: { agent_definition: 7, openai_config: 11, voice: 'alloy' } });
     route('GET /api/secrets/', { status: 200, body: page([]) });
-    route('POST /api/secrets/', { status: 201, body: { id: 22, name: 'es-mcp:TWILIO_TEST_TOKEN', tail: 'cdef' } });
+    route('POST /api/secrets/', { status: 201, body: { id: 22, name: 'es-mcp.TWILIO_TEST_TOKEN', tail: 'cdef' } });
     route('POST /api/realtime-channels/', { status: 201, body: channelRow(null) });
     route('POST /api/twilio-channels/', (request) => ({ status: 201, body: request.body }));
     route('GET /api/twilio-channels/phone-numbers/', {

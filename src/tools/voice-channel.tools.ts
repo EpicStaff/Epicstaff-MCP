@@ -35,7 +35,7 @@ const accountSidSchema = z
 
 const authTokenEnvSchema = credentialEnvName(
   'Environment variable of the MCP server holding the Twilio auth token, stored as the org Secret ' +
-    '"es-mcp:<ENV>" (reused while it holds that value). The token never appears in a tool call.',
+    '"es-mcp.<ENV>" (reused while it holds that value). The token never appears in a tool call.',
 );
 const authTokenSecretSchema = idOrName.describe('An existing org Secret (list_secrets) holding the Twilio auth token: id or name.');
 
@@ -385,12 +385,6 @@ function describeChannel(channel: RealtimeChannel, agentNames: Map<number, strin
       channel.realtime_agent_definition === null
         ? null
         : { id: channel.realtime_agent_definition, name: agentNames.get(channel.realtime_agent_definition) ?? null },
-    ...(channel.realtime_agent !== null
-      ? {
-          legacy_realtime_agent: channel.realtime_agent,
-          legacy_note: 'Still routed to a removed staff agent: set agent (update_voice_channel) to repair it.',
-        }
-      : {}),
     twilio: twilio
       ? {
           account_sid: twilio.account_sid,

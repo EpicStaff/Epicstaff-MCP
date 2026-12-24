@@ -56,7 +56,7 @@ export class DashboardApi {
   }
 
   sources(
-    query: Omit<DashboardPeriod, 'run_type'> & DashboardPage & { ordering?: string; source_kind?: string[] },
+    query: Omit<DashboardPeriod, 'run_type'> & DashboardPage & { ordering?: string; source_kind?: string[]; graph_id?: number[] },
   ): Promise<DashboardPaginated> {
     return this.client.get<DashboardPaginated>('dashboard/sources/', { query: { ...query } });
   }

@@ -84,7 +84,7 @@ export async function createOrExplainConflict<T>(
 
 /**
  * The org Secret id for a credential input pair — an environment variable of the MCP server
- * (`*_env`, stored as the org Secret `es-mcp:<ENV>`, reused while it holds the same value) or an
+ * (`*_env`, stored as the org Secret `es-mcp.<ENV>`, reused while it holds the same value) or an
  * existing org Secret by id or name (`*_secret`). undefined = leave the credential as it is,
  * null = clear it. The value itself is never returned or logged.
  */

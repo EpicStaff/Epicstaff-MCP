@@ -19,6 +19,7 @@ import {
   symbolicNameSchema,
   venvRefSchema,
 } from './common.js';
+import { APPROVAL_RESPONSE_TYPES } from '../../models/nodes/human-approval-node.js';
 import { inlineSurfaceSchema } from './surfaces.js';
 
 /** Node types that may be written in flow source. */
@@ -39,6 +40,7 @@ export const FLOW_NODE_TYPES = [
   'audio-to-text',
   'knowledge-retriever',
   'key-value',
+  'human-approval',
 ] as const;
 
 /**
@@ -201,7 +203,7 @@ export const telegramTriggerNodeSchema = z.strictObject({
   position: positionField,
   bot_token_env: credentialEnvName(
     'Environment variable holding the Telegram bot token. The token never lives in flow source: ' +
-      'on push it is stored as an org Secret (named "es-mcp:<ENV>") and the node references that secret. ' +
+      'on push it is stored as an org Secret (named "es-mcp.<ENV>") and the node references that secret. ' +
       'EPICSTAFF_* / ES_MCP_* names are rejected.',
   ).optional(),
   output_variable_path: outputVariablePathField,
@@ -355,6 +357,48 @@ export const keyValueNodeSchema = z.strictObject({
     .describe('Keys to read / write / delete (at most 500).'),
 });
 
+export const humanApprovalNodeSchema = z.strictObject({
+  type: z.literal('human-approval'),
+  position: positionField,
+  message: z
+    .string()
+    .min(1)
+    .max(5000)
+    .describe('What the approver reads. {name} placeholders are filled from this node\'s input_map keys.'),
+  approvers: z
+    .array(z.union([z.string().email(), z.number().int().positive()]))
+    .max(20)
+    .default([])
+    .describe(
+      'Active members of the organization, by email (or user id); the first answer decides. ' +
+        'With none the run does not pause: it takes the approved / answered route with status "skipped".',
+    ),
+  response_type: z
+    .enum(APPROVAL_RESPONSE_TYPES)
+    .default('boolean')
+    .describe('boolean = approve or reject; choices = pick from choices; text = a written answer.'),
+  choices: z
+    .array(z.string().trim().min(1).max(200))
+    .max(20)
+    .default([])
+    .describe('response_type choices only: 2–20 different options.'),
+  allow_multiple_choices: z.boolean().default(false).describe('response_type choices only: several options may be picked.'),
+  allow_other_answer: z.boolean().default(false).describe('response_type choices only: a written answer is accepted too.'),
+  timeout_seconds: z
+    .number()
+    .int()
+    .min(60)
+    .max(2_592_000)
+    .optional()
+    .describe('Stop waiting after this long (1 minute – 30 days) and take timeout_next_node. Omit to wait without limit.'),
+  approved_next_node: symbolicNameSchema.optional().describe('response_type boolean: where an approval goes. Omitted = the flow ends.'),
+  rejected_next_node: symbolicNameSchema.optional().describe('response_type boolean: where a rejection goes. Omitted = the flow ends.'),
+  answered_next_node: symbolicNameSchema.optional().describe('response_type choices / text: where an answer goes. Omitted = the flow ends.'),
+  timeout_next_node: symbolicNameSchema.optional().describe('Where the flow goes after timeout_seconds without an answer. Omitted = the flow ends.'),
+  input_map: inputMapField,
+  output_variable_path: outputVariablePathField,
+});
+
 /** Legacy types — parse loosely so the loader can emit a precise ERROR diagnostic. */
 const forbiddenLlmNodeSchema = z.object({ type: z.literal('llm') }).passthrough();
 const forbiddenCodeAgentNodeSchema = z.object({ type: z.literal('code-agent') }).passthrough();
@@ -378,6 +422,7 @@ export const nodeSchema = z
     audioToTextNodeSchema,
     knowledgeRetrieverNodeSchema,
     keyValueNodeSchema,
+    humanApprovalNodeSchema,
     forbiddenLlmNodeSchema,
     forbiddenCodeAgentNodeSchema,
     forbiddenCrewNodeSchema,

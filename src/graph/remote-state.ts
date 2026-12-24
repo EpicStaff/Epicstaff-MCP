@@ -29,10 +29,11 @@ import type { GraphDto } from '../models/graph.js';
 import type { AgentNodeDto, AgentNodeTaskUi } from '../models/nodes/agent-node.js';
 import {
   normalizeCdtSectionColor,
-  systemOnePromptFields,
+  decisionPromptFields,
   type ClassificationDecisionTableNodeDto,
 } from '../models/nodes/classification-decision-table-node.js';
 import type { DecisionTableNodeDto } from '../models/nodes/decision-table-node.js';
+import { APPROVAL_OUTCOMES } from '../models/nodes/human-approval-node.js';
 import type { NoteLinkedRegion } from '../models/nodes/note-node.js';
 import type { CustomPythonCode, DeclaredSecretRef, GetPythonCodeDto } from '../models/nodes/python-node.js';
 import { storageGrantsFromDto } from '../models/nodes/storage-grants.js';
@@ -203,7 +204,7 @@ function toCdtTableState(dto: ClassificationDecisionTableNodeDto, uuidOf: UuidRe
       output_schema: config.output_schema,
       result_variable: config.result_variable,
       variable_mappings: config.variable_mappings,
-      ...systemOnePromptFields(config),
+      ...decisionPromptFields(config),
     };
   }
 
@@ -286,6 +287,7 @@ function buildUuidByBackendId(dto: GraphDto): Map<number, string> {
   register('classification-decision-table', dto.classification_decision_table_node_list);
   register('knowledge-retriever', dto.knowledge_node_list);
   register('key-value', dto.key_value_node_list);
+  register('human-approval', dto.human_approval_node_list);
 
   return uuidByBackendId;
 }
@@ -482,6 +484,25 @@ export function buildRemoteState(dto: GraphDto): GraphState {
         },
         // No key-value mode writes an output; read values go to each entry's own path.
         output_variable_path: null,
+      })
+    ),
+    ...(dto.human_approval_node_list ?? []).map(
+      (node): GraphNode => ({
+        ...baseNode('human-approval', node),
+        type: 'human-approval',
+        data: {
+          message: node.message,
+          response_type: node.response_type,
+          choices: node.choices,
+          allow_multiple_choices: node.allow_multiple_choices,
+          allow_other_answer: node.allow_other_answer,
+          timeout_enabled: node.timeout_enabled,
+          timeout_seconds: node.timeout_seconds,
+          approver_user_ids: node.approver_user_ids,
+          routes: Object.fromEntries(
+            APPROVAL_OUTCOMES.map((outcome) => [outcome, uuidOf(node[`${outcome}_next_node_id`])])
+          ),
+        },
       })
     ),
   ];

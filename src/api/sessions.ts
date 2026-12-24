@@ -6,7 +6,8 @@ import type { ApiClient } from '../http/client.js';
  * run-session/test/ trigger test run) and flows-sessions.service.ts (sessions read surface).
  *
  * `answer-to-llm/` (the crew-based human-input reply) was removed upstream with CrewAI
- * (EST-3849); the `wait_for_user` status still exists but has no reply endpoint.
+ * (EST-3849). `wait_for_user` is a run paused at a human-approval node (EpicStaff 1.8), answered through
+ * approval-requests/ (api/approvals.ts).
  */
 export type GraphSessionStatus = 'run' | 'error' | 'end' | 'wait_for_user' | 'pending' | 'expired' | 'stop';
 
@@ -154,7 +155,7 @@ export interface ConciseTrace {
 /**
  * Collapse the verbose per-message trace into a compact, token-cheap timeline.
  * Full-state snapshots (which dominate the raw payload) are dropped; we keep only the
- * meaningful signal per node — agent replies, python results, and errors — plus the
+ * meaningful signal per node — agent replies, python results, approvals and errors — plus the
  * terminal state's variables so the caller can read `variables.reply` without paging.
  */
 export function summarizeMessages(messages: GraphMessage[]): ConciseTrace {
@@ -178,6 +179,11 @@ export function summarizeMessages(messages: GraphMessage[]): ConciseTrace {
       const py = data.python_code_execution_data;
       const detail = py.returncode === 0 ? String(py.result_data ?? '') : `error: ${py.stderr ?? py.result_data ?? ''}`;
       out.push({ node, order, kind: 'python_result', detail });
+    } else if (type === 'approval_requested') {
+      out.push({ node, order, kind: 'approval_requested', detail: String(data.message ?? '') });
+    } else if (type === 'approval_decided') {
+      const { decision, answer, comment, decided_by_display } = data;
+      out.push({ node, order, kind: 'approval_decided', detail: JSON.stringify({ decision, answer, comment, by: decided_by_display }) });
     } else if (type === 'error' || data.event === 'error') {
       out.push({ node, order, kind: 'error', detail: JSON.stringify(data.data ?? data) });
     } else if (type === 'graph_end') {
