@@ -51,6 +51,9 @@ interface LlmConfigWriteFields {
   extra_headers?: Record<string, string>;
   input_cost_per_token?: number | null;
   output_cost_per_token?: number | null;
+  /** EpicStaff 1.8 — refused without both base prices. */
+  cache_read_cost_per_token?: number | null;
+  cache_write_cost_per_token?: number | null;
 }
 
 export type CreateLlmConfigRequest = LlmConfigWriteFields & ConfigModelReference;
@@ -106,8 +109,8 @@ export interface CreateEmbeddingConfigRequest {
 }
 
 /**
- * `GET default-models/` — the active org's default model per role (DefaultModelsSerializer, EpicStaff 1.7
- * EST-5181: the function-calling, project-manager and memory slots are gone).
+ * `GET default-models/` — the active org's default model per role (DefaultModelsSerializer; EpicStaff 1.8
+ * removed the voice and transcription slots).
  */
 export interface DefaultModels {
   /** Agents with use_default_llm_config run on it. */
@@ -118,8 +121,6 @@ export interface DefaultModels {
   cdt_llm_config: number | null;
   /** Preselected for a new knowledge collection. */
   embedding_config: number | null;
-  voice_llm_config: number | null;
-  transcription_llm_config: number | null;
 }
 
 /** `UpdateDefaultModelsRequest`: any subset; a field left out keeps its value (DRF update). */

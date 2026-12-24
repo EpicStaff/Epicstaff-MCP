@@ -28,9 +28,6 @@ import { voiceProviderSchema } from './voice-config.tools.js';
  * (create_voice_channel) — a live audio session is not something an MCP tool can hold.
  */
 
-/** Backend default of `voice` (RealtimeAgentDefinition.voice). */
-const DEFAULT_VOICE = 'alloy';
-
 /** Mirrors the backend language validator (RealtimeAgentDefinitionSerializer). */
 const LANGUAGE_PATTERN = /^[a-z]{2}$/;
 
@@ -111,7 +108,11 @@ export function registerVoiceAgentTools(server: McpServer, context: AppContext):
           .optional()
           .describe('Provider of the voice config; null switches voice off. Omit to keep the current one.'),
         config: idOrName.optional().describe('The provider\'s voice config: id or exact name. Required with provider.'),
-        voice: z.string().max(100).optional().describe('Voice id, e.g. "alloy" (OpenAI), "Puck" (Gemini).'),
+        voice: z
+          .string()
+          .max(100)
+          .optional()
+          .describe('Voice id, e.g. "alloy" (OpenAI), "Puck" (Gemini); "" = the provider\'s default voice.'),
         wake_word: z.string().max(255).nullable().optional().describe('Word that wakes the agent (default: its name).'),
         stop_prompt: z.string().max(255).nullable().optional().describe('Word that ends the conversation (default "stop").'),
         language: z
@@ -156,8 +157,16 @@ export function registerVoiceAgentTools(server: McpServer, context: AppContext):
         }
 
         const nextProvider = provider !== undefined ? provider : previousProvider;
-        if (fields.voice !== undefined || provider !== undefined) {
-          await assertVoiceFits(voiceConfigs, nextProvider, previousProvider, fields.voice, existing?.voice ?? DEFAULT_VOICE);
+        const voice = fields.voice ?? existing?.voice ?? '';
+        if (voice !== '' && nextProvider !== null && (fields.voice !== undefined || provider !== undefined)) {
+          const offered = (await voiceConfigs.getVoices())[nextProvider]?.map((entry) => entry.id) ?? [];
+          if (offered.length > 0 && !offered.includes(voice)) {
+            if (fields.voice !== undefined) {
+              throw new Error(`${nextProvider} has no voice "${voice}". Pass voice: one of ${offered.join(', ')}.`);
+            }
+            // The stored voice belongs to the previous provider: fall back to the new provider's default.
+            request.voice = '';
+          }
         }
 
         if (existing === null && provider === null) {
@@ -344,36 +353,6 @@ function describeVoiceSettings(
     language: row.language,
     voice_recognition_prompt: row.voice_recognition_prompt,
   };
-}
-
-/**
- * Refuse a voice the provider does not offer. The agent settings dialog offers OpenAI / Gemini voices
- * as a fixed list (realtime-voices/) and clears the voice when ElevenLabs is picked; the backend checks
- * neither, so a stale "alloy" would otherwise reach Gemini or ElevenLabs.
- */
-async function assertVoiceFits(
-  voiceConfigs: VoiceConfigsApi,
-  provider: VoiceProvider | null,
-  previousProvider: VoiceProvider | null,
-  requestedVoice: string | undefined,
-  currentVoice: string,
-): Promise<void> {
-  if (provider === null) return;
-  if (provider === 'elevenlabs') {
-    if (requestedVoice === undefined && previousProvider !== 'elevenlabs') {
-      throw new Error('ElevenLabs takes a free-form voice id from your ElevenLabs voice library — pass voice.');
-    }
-    return;
-  }
-  const offered = (await voiceConfigs.getVoices())[provider];
-  if (offered === undefined || offered.length === 0) return;
-  const voice = requestedVoice ?? currentVoice;
-  if (!offered.some((entry) => entry.id === voice)) {
-    throw new Error(
-      `${provider} has no voice "${voice}"${requestedVoice === undefined ? ' (the current voice)' : ''}. ` +
-        `Pass voice: one of ${offered.map((entry) => entry.id).join(', ')}.`,
-    );
-  }
 }
 
 /** A chat as tool output — never its connection key (the realtime session's handle). */

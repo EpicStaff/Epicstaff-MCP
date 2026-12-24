@@ -37,7 +37,7 @@ The plugin bundles the MCP server as built JS — no npm install needed at use t
    still starts and every backend tool returns the configuration error (local tools keep working).
 4. Credentials a flow needs (LLM API keys, a Telegram bot token) come from environment variables
    named in the flow (`api_key_env`, `bot_token_env`). On push each is stored as an org **Secret**
-   named `es-mcp:<ENV_NAME>` and referenced by id — values never enter flow source, the graph or the
+   named `es-mcp.<ENV_NAME>` and referenced by id — values never enter flow source, the graph or the
    lockfile. The MCP server's own variables (`EPICSTAFF_*`, `ES_MCP_*`) cannot be named there.
    EpicStaff only lets a signed-in user manage secrets (not an API key), so pushing a
    flow with such credentials needs `EPICSTAFF_USERNAME` / `EPICSTAFF_PASSWORD`; the session is
@@ -57,8 +57,9 @@ latest plugin `1.2.*`, whatever EpicStaff patch you run. `main` of this repo tra
 
 | EpicStaff | Plugin |
 |---|---|
-| 1.8 (`developer`, unreleased) | `1.8.0-dev.N` (`main`) |
-| 1.7.x | `1.7.y` (`release/v1.7.x`) |
+| 1.9 (`developer`, unreleased) | `1.9.0-dev.N` (`main`) |
+| 1.8.x | `1.8.y` (`release/v1.8.x`) |
+| 1.7.x | `1.7.y` (`release/v1.7.x`) — does not work with EpicStaff 1.8 (labels, decision models, voice settings and secret names changed there) |
 | 1.6.x | `1.6.y` (`release/v1.6.x`) — does not work with EpicStaff 1.7 (agent models, default model roles, Twilio channels and the error format changed there) |
 | 1.5.x | `1.5.y` (`release/v1.5.x`) — does not work with EpicStaff 1.6 (LLM config settings, exports and node storage access changed there) |
 | 1.4.x | `1.4.y` (`release/v1.4.x`) — does not work with EpicStaff 1.5 (API keys are bound to one organization there) |
@@ -213,6 +214,14 @@ EpicStaff, so a name two venvs share is refused at push. `pull_flow` writes the 
       mode: read                          # read | write | delete
       entries:
         - { key: "profile_{variables.user_id}", value: variables.profile }   # read → writes variables.profile
+    approve:                              # pauses the run until a person answers
+      type: human-approval
+      message: "Send the offer to {client}?"
+      approvers: [ada@example.com]        # active members; with none the run does not pause
+      input_map: { client: variables.client }
+      output_variable_path: variables.approval
+      approved_next_node: send            # routes, not edges; an omitted one ends the flow
+      rejected_next_node: finish
 ```
 
 Webhook and Telegram trigger nodes are pushed without a webhook trigger (path / provider); attach
@@ -232,30 +241,33 @@ the fields selected on the node, which flow source cannot express — select the
 | Recycle bin | `list_recycle_bin`, `restore_from_recycle_bin` (by ids, or a whole bin of one kind with `all: true`), `purge_from_recycle_bin` (by ids only; superadmin, `confirm: true`), `empty_recycle_bin` (every bin of the active organization; superadmin, `confirm: true` + `organization_id`) |
 | Catalog | `create_agent`, `update_agent`, `copy_agent`, `get_agent`, `delete_agent`, `create_surface`, `update_surface`, `get_surface`, `delete_surface`, `list_agents`, `list_surfaces` |
 | Tools | `list_tools`, `create_python_tool`, `update_python_tool`, `delete_python_tool`, `create_mcp_tool`, `update_mcp_tool`, `delete_mcp_tool` |
-| Labels | `list_labels`, `create_label`, `update_label`, `delete_label` (flow and tool label trees, and the agent groups that `create/update_agent` and `create/update_surface` set with `group`) |
-| Saved list filters | `list_filter_presets`, `create_filter_preset`, `update_filter_preset`, `delete_filter_preset` (your own filters of the flows / tools pages) |
+| Labels | `list_labels`, `create_label`, `update_label`, `delete_label` (the flow, tool, agent and surface label trees; `create/update_agent` and `create/update_surface` set them with `labels`) |
+| Saved list filters | `list_filter_presets`, `create_filter_preset`, `update_filter_preset`, `delete_filter_preset` (your own filters of the flows page) |
 | Venvs | `list_venvs`, `create_venv`, `update_venv`, `delete_venv` |
-| Models | `list_llm_configs`, `list_llm_models`, `create_llm_config`, `update_llm_config`, `delete_llm_config`, `list_embedding_configs`, `create_embedding_config`, `update_embedding_config`, `delete_embedding_config`, `get_settings`, `update_default_models` (incl. the legacy voice / transcription slots), `run_quickstart` |
-| Voice | `list_voice_configs`, `create_voice_config`, `update_voice_config`, `delete_voice_config` (OpenAI Realtime / ElevenLabs / Gemini Live), `create_voice_model`, `delete_voice_model` (custom realtime models), `list_voice_agents`, `set_agent_voice`, `delete_agent_voice`, `list_voice_channels`, `create_voice_channel`, `update_voice_channel`, `delete_voice_channel`, `list_twilio_phone_numbers`, `list_voice_chats`, `get_voice_chat`, `delete_voice_chat` |
+| Models | `list_llm_configs`, `list_llm_models`, `create_llm_config`, `update_llm_config`, `delete_llm_config`, `list_embedding_configs`, `create_embedding_config`, `update_embedding_config`, `delete_embedding_config`, `get_settings`, `update_default_models`, `run_quickstart` |
+| Decision models | `list_decision_configs`, `create_decision_config`, `update_decision_config`, `delete_decision_config` (what decision prompts of classification tables answer with) |
+| Voice | `list_voice_configs`, `create_voice_config`, `update_voice_config`, `delete_voice_config` (OpenAI Realtime / ElevenLabs / Gemini Live), `list_voice_agents`, `set_agent_voice`, `delete_agent_voice`, `list_voice_channels`, `create_voice_channel`, `update_voice_channel`, `delete_voice_channel`, `list_twilio_phone_numbers`, `list_voice_chats`, `get_voice_chat`, `delete_voice_chat` |
 | Secrets | `list_secrets`, `create_secret`, `update_secret` (rotate in place), `delete_secret` |
 | Key-value tables | `list_key_value_tables`, `create_key_value_table`, `update_key_value_table`, `delete_key_value_table`, `list_key_value_entries`, `write_key_value_entries` |
 | Knowledge | `list_source_collections`, `create_collection`, `attach_rag`, `delete_collection`, `list_documents`, `upload_documents`, `import_documents_from_storage`, `delete_documents`, `get_collection_status`, `wait_for_collections`, `estimate_rag_indexing` (tokens / cost, what-if chunking; naive RAG), `list_indexed_chunks` |
 | Runs | `run_flow`, `run_flow_from_trigger` (a webhook / Telegram trigger with a test payload), `list_telegram_trigger_fields`, `get_session`, `get_session_updates`, `get_session_messages`, `list_sessions`, `stop_session` |
+| Approvals | `list_approval_requests`, `decide_approval_request` (runs paused at a `human-approval` node that name you as an approver; `confirm: true`) |
 | Code test runs | `run_node_code` (a python node's or webhook trigger's stored code, with your arguments or the last session's input), `get_code_run_result` |
 | Apps | `generate_chat_ui` |
 | Account | `get_my_account`, `update_my_profile`, `list_my_api_keys`, `create_my_api_key` (writes the key to a new 0600 file), `revoke_my_api_key` |
 | First-run setup | `get_setup_status`, `complete_first_setup` (makes the configured account the first superadmin of a fresh instance) |
-| Workspace admin | `admin_list_users`, `admin_create_user`, `admin_set_user_active`, `admin_set_user_superadmin`, `admin_list_memberships`, `admin_add_membership`, `admin_change_membership_role`, `admin_remove_membership`, `admin_list_roles`, `admin_get_role`, `admin_create_role`, `admin_update_role`, `admin_delete_role`, `admin_list_api_keys`, `admin_revoke_api_key`, `admin_list_organizations`, `admin_create_organization`, `admin_rename_organization`, `admin_set_organization_active` |
+| Workspace admin | `admin_list_users`, `admin_create_user`, `admin_set_user_active`, `admin_set_user_superadmin`, `admin_list_memberships`, `admin_add_membership`, `admin_change_membership_role`, `admin_remove_membership`, `admin_list_roles`, `admin_get_role`, `admin_create_role`, `admin_update_role`, `admin_delete_role`, `admin_list_api_keys`, `admin_revoke_api_key`, `admin_list_organizations`, `admin_create_organization`, `admin_rename_organization`, `admin_set_organization_active`, `admin_get_model_policy`, `admin_update_model_policy` (which models an organization may use) |
+| Spend limits | `get_spend_limits`, `update_spend_limits` (USD per day / week / month / year of the active organization) |
 | Plugins | `list_plugins`, `list_plugin_activity`, `admin_list_plugins`, `admin_grant_plugin`, `admin_set_plugin_grant_state`, `admin_uninstall_plugin`, `admin_reinstall_plugin` |
 | Audit | `search_audit_log`, `list_audit_presets`, `create_audit_preset`, `update_audit_preset`, `delete_audit_preset` |
 | Dashboard | `get_dashboard` (totals, live sessions, runs and token usage over a date range, per flow, per source, active triggers) |
 
 Credentials never pass through a tool argument or result: `create_secret`, `update_secret`, `api_key_env` on
-`create_llm_config` / `create_embedding_config` / `create_voice_config` / `run_quickstart`, and
+`create_llm_config` / `create_embedding_config` / `create_decision_config` / `create_voice_config` / `run_quickstart`, and
 `auth_token_env` on the voice-channel tools read the value from an environment variable of the MCP
 server (stored as an org secret); a secret's value is never returned, nor is a voice channel's routing
 token or a voice chat's connection key. Deletes of flows, agents, surfaces, tools, collections,
-key-value tables, secrets and voice channels go to the recycle bin; LLM / embedding / voice configs,
+key-value tables, secrets and voice channels go to the recycle bin; LLM / embedding / decision / voice configs,
 an agent's voice settings, voice chats, venvs and labels are deleted for good. Deleting a config clears
 it from whatever used it (`dry_run: true` lists that usage first); it is skipped only when something
 the caller cannot see uses it.
@@ -309,7 +321,7 @@ Push writes a lockfile mapping symbolic names → backend ids (+ `save_version`,
 hashes). Repush **updates in place** — never duplicates; a push with nothing to change skips the
 graph save entirely (`changed: false`, `save_version` unchanged). Commit it with the source.
 Remote edits are detected via `save_version`; resolve with `pull_flow` or `force`. A lockfile whose
-graph no longer exists (deleted in the editor, or copied from another instance) makes push recreate
+graph is not in the active organization (deleted in the editor, or copied from another one) makes push recreate
 the graph and re-verify every locked entity id, with a warning in the result: a stale entity id is
 dropped and the entity created anew — push never takes over a same-named entity it has no lock entry
 for (names are org-wide, so it may serve other flows); that is reported as an error telling you to

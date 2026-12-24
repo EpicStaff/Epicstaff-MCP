@@ -77,7 +77,7 @@ class MockBackend {
     if (key === 'GET /api/mcp-tools/') return { status: 200, body: this.mcpTools };
     if (key === 'GET /api/source-collections/') return { status: 200, body: this.collections };
     if (key === 'GET /api/embedding-configs/') return { status: 200, body: this.embeddingConfigs };
-    if (key === 'GET /api/agent-labels/') return { status: 200, body: this.agentGroups };
+    if (key === 'GET /api/agent-labels/' || key === 'GET /api/surface-labels/') return { status: 200, body: this.agentGroups };
     if (key === 'GET /api/default-models/') return { status: 200, body: { embedding_config: 71 } };
 
     // surface CRUD
@@ -308,22 +308,23 @@ describe('catalog tools (mock backend)', () => {
     expect(patches[1]!.body).toEqual({ instruction_list: [{ name: 'Instruction_1.md', content: 'be brief' }] });
   });
 
-  it('agent and surface tools resolve group names against agent-labels/ and send null to ungroup', async () => {
+  it('agent and surface tools resolve label names within their own tree and send [] to clear them', async () => {
     expect(
-      parse(await handlers.get('create_agent')!({ name: 'Closer', instructions: 'x', llm_config: 55, group: 'sales' })).ok,
+      parse(await handlers.get('create_agent')!({ name: 'Closer', instructions: 'x', llm_config: 55, labels: ['sales'] })).ok,
     ).toBe(true);
-    expect(parse(await handlers.get('update_agent')!({ agent: 'Writer', group: null })).ok).toBe(true);
-    expect(parse(await handlers.get('update_surface')!({ surface: 7, group: 'Sales' })).ok).toBe(true);
+    expect(parse(await handlers.get('update_agent')!({ agent: 'Writer', labels: [] })).ok).toBe(true);
+    expect(parse(await handlers.get('update_surface')!({ surface: 7, labels: ['Sales'] })).ok).toBe(true);
     expect(parse(await handlers.get('update_surface')!({ surface: 7, instructions: 'x' })).ok).toBe(true);
-    const unknown = parse(await handlers.get('create_surface')!({ name: 'X', group: 'Nope' }));
+    const unknown = parse(await handlers.get('create_surface')!({ name: 'X', labels: ['Nope'] }));
 
-    expect(backend.received.find((r) => r.method === 'POST' && r.path === '/api/agent-definitions/')?.body).toMatchObject({ group: 31 });
-    expect(backend.received.find((r) => r.method === 'PATCH' && r.path === '/api/agent-definitions/5/')?.body).toEqual({ group: null });
+    expect(backend.received.find((r) => r.method === 'POST' && r.path === '/api/agent-definitions/')?.body).toMatchObject({ labels: [31] });
+    expect(backend.received.find((r) => r.method === 'PATCH' && r.path === '/api/agent-definitions/5/')?.body).toEqual({ labels: [] });
     const surfacePatches = backend.received.filter((r) => r.method === 'PATCH' && r.path === '/api/surfaces/7/');
-    expect(surfacePatches[0]?.body).toMatchObject({ group: 31 });
-    // An omitted group stays as stored server-side (and an owner change ungroups there), so it is not re-sent.
-    expect(surfacePatches[1]?.body).not.toHaveProperty('group');
-    expect(unknown.error).toContain('Agent group "Nope" not found');
+    expect(surfacePatches[0]?.body).toMatchObject({ labels: [31] });
+    // Omitted labels stay as stored server-side (and an owner change clears them there), so they are not re-sent.
+    expect(surfacePatches[1]?.body).not.toHaveProperty('labels');
+    expect(unknown.error).toContain('surface label "Nope" not found');
+    expect(backend.received.some((r) => r.path === '/api/surface-labels/')).toBe(true);
   });
 
   it('copy_agent posts to the copy action; an omitted name leaves the naming to the backend', async () => {
@@ -398,7 +399,7 @@ describe('catalog tools (mock backend)', () => {
     // A fresh server process: beforeEach's context already ran (and cached) its check.
     const server = new CaptureServer();
     registerCatalogTools(server as unknown as McpServer, createContext(loadConfig(ENV)));
-    backend.overrides.set('GET /api/system-info/', { status: 200, body: { version: 'v1.8.0' } });
+    backend.overrides.set('GET /api/system-info/', { status: 200, body: { version: 'v1.9.0' } });
     const result = parse(await server.handlers.get('create_collection')!({ name: 'TooNew' }));
     expect(result.ok).toBe(false);
     expect(result.error).toContain('ES_MCP_SKIP_VERSION_CHECK');

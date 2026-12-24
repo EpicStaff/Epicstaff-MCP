@@ -84,7 +84,7 @@ describe('org context in a fresh server process', () => {
     const { isError, body } = await call('diff_flow', { flow_dir: flowDir });
     expect(isError, JSON.stringify(body)).toBe(false);
     expect(body.data.graph).toMatchObject({ graphId: 4242, wouldDo: 'recreate graph + all nodes/edges' });
-    expect(body.data.graph.warning).toMatch(/no longer exists/);
+    expect(body.data.graph.warning).toMatch(/is not in this organization/);
   });
 
   it('diff_flow flags a locked graph that belongs to another flow', async () => {

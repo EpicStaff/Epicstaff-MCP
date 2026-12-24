@@ -1,6 +1,7 @@
 import type { AppContext } from '../context.js';
 import type { BuildArtifact } from '../compiler/artifact.js';
 import { substituteRefs } from '../compiler/artifact.js';
+import { AdminMembershipsApi } from '../api/admin-memberships.js';
 import { GraphsApi } from '../api/graphs.js';
 import { type FlowLock, contentHash, getEntity, removeEntity, setEntity } from '../flow-source/lockfile.js';
 import type { GraphNode, GraphState } from '../graph/graph-state.js';
@@ -75,8 +76,8 @@ function withoutSections(lock: FlowLock, sections: readonly string[]): FlowLock[
 
 export function missingGraphWarning(graphId: number, flowName: string): string {
   return (
-    `Graph #${graphId} recorded in flow.lock.json no longer exists (deleted, or the lockfile comes from another ` +
-    `EpicStaff instance) — created a new graph for "${flowName}" and re-verified the locked entity ids.`
+    `Graph #${graphId} recorded in flow.lock.json is not in this organization (deleted, or the lockfile comes from another ` +
+    `organization or EpicStaff instance) — created a new graph for "${flowName}" and re-verified the locked entity ids.`
   );
 }
 
@@ -148,6 +149,59 @@ export async function reconcileLockedGraph(
     warning: `Renamed graph #${remote.id} from "${remote.name}" to "${flowName}" (rename: true).`,
     graphMissing: false,
   };
+}
+
+/**
+ * Replace approver emails of Human approval nodes with user ids. Approvers the graph already names are
+ * read from it, so a repush needs no membership permission; the others are looked up as candidates.
+ */
+export async function resolveApprovers(
+  graphs: Pick<GraphsApi, 'approverCandidates'>,
+  remoteDto: Pick<GraphDto, 'id' | 'human_approval_node_list'>,
+  desired: GraphState,
+): Promise<void> {
+  const idByEmail = new Map<string, number>();
+  for (const node of remoteDto.human_approval_node_list ?? []) {
+    for (const approver of node.approvers ?? []) idByEmail.set(approver.email.toLowerCase(), approver.id);
+  }
+  for (const node of desired.nodes) {
+    if (node.type !== 'human-approval') continue;
+    const ids: number[] = [];
+    for (const approver of node.data.approver_user_ids) {
+      if (typeof approver === 'number') {
+        ids.push(approver);
+        continue;
+      }
+      const email = approver.toLowerCase();
+      let id = idByEmail.get(email);
+      if (id === undefined) {
+        id = (await graphs.approverCandidates(remoteDto.id, approver)).find((found) => found.email.toLowerCase() === email)?.id;
+        if (id === undefined) {
+          throw new Error(
+            `Human approval node "${node.node_name}": approver "${approver}" is not an active member of this organization ` +
+              '(a superadmin counts only with a membership in it — admin_list_memberships).',
+          );
+        }
+        idByEmail.set(email, id);
+      }
+      ids.push(id);
+    }
+    node.data.approver_user_ids = [...new Set(ids)];
+  }
+}
+
+/**
+ * The same for a flow that does not exist yet. EpicStaff lists candidates only per flow, so the organization's
+ * active memberships (same rule, same permission) are read instead: a wrong approver then stops the push
+ * before it creates anything or touches the lockfile.
+ */
+export async function resolveNewFlowApprovers(context: AppContext, orgId: number, desired: GraphState): Promise<void> {
+  const memberships = new AdminMembershipsApi(context.client, context.auth);
+  const approverCandidates = async (_graphId: number, search: string) => {
+    const page = await memberships.list({ org_ids: [orgId], status: 'active', search });
+    return page.results.map(({ user }) => ({ id: user.id, name: user.display_name ?? '', email: user.email }));
+  };
+  await resolveApprovers({ approverCandidates }, { id: 0 }, desired);
 }
 
 /** True when a bulk-save payload would change nothing: no node items, edges or deletions. */
@@ -345,6 +399,7 @@ export class GraphPusher {
     }
 
     inheritUnrepresentableFields(desired, remote);
+    await resolveApprovers(this.graphs, remoteDto, desired);
 
     // 5. Bulk-save.
     const payload = buildBulkSavePayload({

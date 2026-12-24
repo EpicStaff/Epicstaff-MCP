@@ -47,6 +47,7 @@ const emptyDeleted = {
   schedule_trigger_node_ids: [],
   decision_table_node_ids: [],
   graph_note_ids: [],
+  human_approval_node_ids: [],
   classification_decision_table_node_ids: [],
   knowledge_node_ids: [],
   key_value_node_ids: [],
@@ -259,6 +260,7 @@ describe('buildBulkSavePayload', () => {
           metadata: metadataOf(decisionTableNode),
         },
       ],
+      human_approval_node_list: [],
       graph_note_list: [
         {
           id: 3,

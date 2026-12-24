@@ -18,14 +18,14 @@ import { createOrExplainConflict, idOrName, recycleBinHint, resolveNamedRef } fr
 
 /**
  * Standalone tool catalog: custom python tools, MCP tools and the label trees (flow labels, tool
- * labels and agent groups). Surfaces grant tools to agents; flows reference tools via existing: "<name>".
+ * labels, agent labels and shared-surface labels). Surfaces grant tools to agents; flows reference tools via existing: "<name>".
  */
 
 const labelScopeSchema = z
-  .enum(['flow', 'tool', 'agent'])
+  .enum(['flow', 'tool', 'agent', 'surface'])
   .describe(
-    'Which label tree: "flow" labels tag flows, "tool" labels tag python and MCP tools, "agent" labels are the ' +
-      'groups of agents and shared surfaces (flat — no parent).',
+    'Which label tree: "flow" labels tag flows, "tool" labels tag python and MCP tools, "agent" labels tag ' +
+      'agents, "surface" labels tag shared surfaces.',
   );
 
 const pythonCodeShape = {
@@ -338,9 +338,10 @@ export function registerToolCatalogTools(server: McpServer, context: AppContext)
     {
       title: 'List labels',
       description:
-        'List the flow labels, tool labels or agent groups of the active organization (a tree: full_path is ' +
+        'List the flow, tool, agent or surface labels of the active organization (a tree: full_path is ' +
         '"parent/child"). Tag flows with set_flow_labels, tools with the labels field of create/update_python_tool / ' +
-        '_mcp_tool, agents and shared surfaces with the group field of create/update_agent / _surface.',
+        '_mcp_tool, agents and shared surfaces with the labels field of create/update_agent / _surface. ' +
+        'built_in tool labels belong to the built-in tools and cannot be changed.',
       inputSchema: { scope: labelScopeSchema },
     },
     async ({ scope }) =>
@@ -353,6 +354,7 @@ export function registerToolCatalogTools(server: McpServer, context: AppContext)
           full_path: label.full_path,
           parent: label.parent,
           color: label.metadata?.color ?? 'default',
+          ...(label.built_in ? { built_in: true } : {}),
         }));
       }),
   );
@@ -362,8 +364,8 @@ export function registerToolCatalogTools(server: McpServer, context: AppContext)
     {
       title: 'Create a label',
       description:
-        'Create a flow or tool label, optionally nested under a parent label, or an agent group (scope "agent", ' +
-        'never nested). Names are unique per parent.',
+        'Create a flow, tool, agent or surface label, optionally nested under a parent label of the same scope. ' +
+        'Names are unique per parent.',
       inputSchema: {
         scope: labelScopeSchema,
         name: z.string().min(1).max(100),
@@ -423,8 +425,8 @@ export function registerToolCatalogTools(server: McpServer, context: AppContext)
     {
       title: 'Delete a label',
       description:
-        'Delete a label for good together with its child labels. Flows/tools keep existing — they only lose the tag; ' +
-        'the agents and surfaces of a deleted agent group become ungrouped.',
+        'Delete a label for good together with its child labels. Whatever carries it keeps ' +
+        'existing — it only loses the tag.',
       inputSchema: {
         scope: labelScopeSchema,
         label: idOrName.describe('The label: id or full path.'),

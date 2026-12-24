@@ -4,13 +4,12 @@ import { type Paginated, unwrap } from './paging.js';
 /**
  * Labels API — ported from features/flows/services/labels-api.service.ts (`labels/`, flow labels)
  * features/tools/services/tools-labels.service.ts (`tool-labels/`, tool labels) and
- * features/agent-definitions/services/agent-groups-api.service.ts (`agent-labels/`, agent groups), with
- * the DTOs of shared/models/label.model.ts. Backend: LabelViewSet / ToolLabelViewSet / AgentLabelViewSet
- * (BaseLabelViewSet) — org-scoped, independent label trees that never share rows. A label nests under a
- * `parent`; names are unique per parent. Agent groups are flat (a parent is refused with 400). Flows carry
- * labels as `label_ids` (graph PATCH), tools as `labels`, agents and shared surfaces as `group`.
+ * the agent and shared-surface label services (`agent-labels/`, `surface-labels/`, EpicStaff 1.8), with
+ * the DTOs of shared/models/label.model.ts. Backend: the BaseLabelViewSet family — org-scoped, independent
+ * label trees that never share rows. A label nests under a `parent`; names are unique per parent. Flows
+ * carry labels as `label_ids` (graph PATCH); tools, agents and shared surfaces as `labels`.
  */
-export type LabelScope = 'flow' | 'tool' | 'agent';
+export type LabelScope = 'flow' | 'tool' | 'agent' | 'surface';
 
 export const LABEL_COLORS = ['default', 'purple', 'blue', 'green', 'orange', 'red'] as const;
 export type LabelColor = (typeof LABEL_COLORS)[number];
@@ -23,6 +22,8 @@ export interface LabelDto {
   full_path: string;
   created_at: string;
   metadata: { color?: LabelColor };
+  /** EpicStaff 1.8: a label of the built-in tools — read-only, shared by every organization. */
+  built_in?: boolean;
 }
 
 export interface CreateLabelRequest {
@@ -34,7 +35,12 @@ export interface CreateLabelRequest {
 /** `PatchLabelRequest` widened with `parent`, which the backend's PATCH also accepts. */
 export type PatchLabelRequest = Partial<CreateLabelRequest>;
 
-const LABEL_PATHS: Record<LabelScope, string> = { flow: 'labels/', tool: 'tool-labels/', agent: 'agent-labels/' };
+const LABEL_PATHS: Record<LabelScope, string> = {
+  flow: 'labels/',
+  tool: 'tool-labels/',
+  agent: 'agent-labels/',
+  surface: 'surface-labels/',
+};
 
 export class LabelsApi {
   constructor(private readonly client: ApiClient) {}
@@ -53,10 +59,7 @@ export class LabelsApi {
     return this.client.patch<LabelDto>(`${LABEL_PATHS[scope]}${id}/`, { body: request });
   }
 
-  /**
-   * Deletes the label and its child labels (CASCADE); flows/tools only lose the tag. An agent group has no
-   * children: its agents and surfaces are un-grouped (SET_NULL).
-   */
+  /** Deletes the label and its child labels (CASCADE); whatever carried it only loses the tag. */
   async delete(scope: LabelScope, id: number): Promise<void> {
     await this.client.delete<void>(`${LABEL_PATHS[scope]}${id}/`);
   }

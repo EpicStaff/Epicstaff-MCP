@@ -29,8 +29,6 @@ export interface RealtimeChannel extends Partial<AuthorshipFields> {
   channel_type: 'twilio';
   /** Routing key Twilio's webhook URL carries (`/voice/<token>`). */
   token: string;
-  /** Legacy staff destination — read-only; the supported destination is realtime_agent_definition. */
-  realtime_agent: number | null;
   realtime_agent_definition: number | null;
   is_enabled: boolean;
   twilio?: TwilioChannel | null;

@@ -133,6 +133,11 @@ export function applySaveResponse(
     existingIdsByType('knowledge-retriever')
   );
   mapByNewIds(nodeDiff.keyValueNodes.toCreate, response.key_value_node_list ?? [], existingIdsByType('key-value'));
+  mapByNewIds(
+    nodeDiff.humanApprovalNodes.toCreate,
+    response.human_approval_node_list ?? [],
+    existingIdsByType('human-approval')
+  );
 
   return mapping;
 }

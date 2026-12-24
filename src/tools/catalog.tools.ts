@@ -75,12 +75,12 @@ const surfaceBodyShape = {
     .describe(
       'Owning agent (id or name). Set ⇒ agent-specific (only that agent may attach it). null/omitted ⇒ shared.',
     ),
-  group: idOrName
-    .nullable()
+  labels: z
+    .array(idOrName)
     .optional()
     .describe(
-      'Agent group (list_labels scope "agent"): id or name; null = ungrouped. Shared surfaces only — setting ' +
-        'owner_agent ungroups the surface.',
+      'Surface labels (list_labels scope "surface"): ids or full paths; replaces the current list, [] clears it. ' +
+        'Shared surfaces only — setting owner_agent removes them.',
     ),
   python_tools: z.array(surfaceToolEntrySchema).optional().describe('Python tool grants.'),
   mcp_tools: z.array(surfaceToolEntrySchema).optional().describe('MCP tool grants.'),
@@ -91,7 +91,7 @@ const surfaceBodyShape = {
 type SurfaceBodyInput = {
   instructions?: string;
   owner_agent?: number | string | null;
-  group?: number | string | null;
+  labels?: Array<number | string>;
   python_tools?: Array<{ tool: number | string; mode: 'allow' | 'deny' }>;
   mcp_tools?: Array<{ tool: number | string; mode: 'allow' | 'deny' }>;
   storage_items?: Array<{
@@ -125,18 +125,10 @@ const useDefaultLlmConfigSchema = z
       'clears llm_config. Not together with llm_config.',
   );
 
-const promptCachingSchema = z
-  .boolean()
+const agentLabelsSchema = z
+  .array(idOrName)
   .optional()
-  .describe(
-    'Prompt-cache markers on Claude models that take them (the backend turns it off for other models): the first ' +
-      'call of a prompt costs 25% more on input, repeats within 5 minutes 5–10%.',
-  );
-
-const agentGroupSchema = idOrName
-  .nullable()
-  .optional()
-  .describe('Agent group (list_labels scope "agent"): id or name; null = ungrouped.');
+  .describe('Agent labels (list_labels scope "agent"): ids or full paths; replaces the current list, [] clears it.');
 
 const ragInputSchema = z.strictObject({
   strategy: z.enum(['naive', 'graph']).describe('RAG strategy: "naive" vector search or "graph" RAG.'),
@@ -236,10 +228,13 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
     resolveNamedRef(ref, 'Python tool', () => tools.listPythonCodeTools(), (tool) => tool.id, (tool) => tool.name);
   const resolveMcpTool = (ref: number | string): Promise<number> =>
     resolveNamedRef(ref, 'MCP tool', () => tools.listMcpTools(), (tool) => tool.id, (tool) => tool.name);
-  const resolveGroup = async (ref: number | string | null): Promise<number | null> =>
-    ref === null
-      ? null
-      : resolveNamedRef(ref, 'Agent group', () => labels.list('agent'), (label) => label.id, (label) => label.full_path);
+  const resolveLabels = (scope: 'agent' | 'surface', refs: Array<number | string>): Promise<number[]> =>
+    Promise.all(
+      refs.map((ref) =>
+        resolveNamedRef(ref, `${scope} label`, () => labels.list(scope), (label) => label.id, (label) => label.full_path),
+      ),
+    );
+  const resolveAgentLabels = (refs: Array<number | string>): Promise<number[]> => resolveLabels('agent', refs);
 
   /** Resolve a friendly surface body into the backend `CreateSurfaceRequest` wire shape. */
   async function buildSurfaceRequest(name: string, body: SurfaceBodyInput): Promise<CreateSurfaceRequest> {
@@ -248,7 +243,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
     if (body.owner_agent !== undefined) {
       request.owner_agent = body.owner_agent === null ? null : await resolveAgent(body.owner_agent);
     }
-    if (body.group !== undefined) request.group = await resolveGroup(body.group);
+    if (body.labels !== undefined) request.labels = await resolveLabels('surface', body.labels);
     if (body.python_tools !== undefined) {
       request.python_tools = await Promise.all(
         body.python_tools.map(async (entry) => ({
@@ -439,11 +434,10 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         max_iter: z.number().int().positive().optional().describe('Max reasoning/tool-call iterations per run.'),
         max_rpm: z.number().int().positive().optional().describe('Max LLM requests per minute (unlimited when omitted).'),
         max_execution_time: z.number().int().positive().optional().describe('Max execution time per run (seconds).'),
-        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: z.number().int().nonnegative().optional().describe('Max retries when an LLM call fails.'),
         default_temperature: z.number().optional().describe('Default sampling temperature.'),
         metadata: z.record(z.string(), z.unknown()).optional().describe('Free-form metadata stored with the agent.'),
-        group: agentGroupSchema,
+        labels: agentLabelsSchema,
       },
     },
     async ({ name, ...body }) =>
@@ -453,7 +447,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         const request = await buildAgentRequest(name, body, {
           resolveLlmConfig,
           resolveSurface,
-          resolveGroup,
+          resolveAgentLabels,
         });
         const created = await createOrExplainConflict(() => agents.create(request), name, 'update_agent');
         return {
@@ -500,11 +494,10 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         max_iter: z.number().int().positive().optional(),
         max_rpm: z.number().int().positive().optional(),
         max_execution_time: z.number().int().positive().optional(),
-        prompt_caching_enabled: promptCachingSchema,
         max_retry_limit: z.number().int().nonnegative().optional(),
         default_temperature: z.number().optional(),
         metadata: z.record(z.string(), z.unknown()).optional(),
-        group: agentGroupSchema,
+        labels: agentLabelsSchema,
       },
     },
     async ({ agent, ...body }) =>
@@ -512,7 +505,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
         await context.auth.ensureAuthenticated();
         await context.org.requireActiveOrg();
         const agentId = await resolveAgent(agent);
-        const request = await buildAgentPatch(body, { resolveLlmConfig, resolveSurface, resolveGroup });
+        const request = await buildAgentPatch(body, { resolveLlmConfig, resolveSurface, resolveAgentLabels });
         const updated = await agents.update(agentId, request);
         return { agent: updated };
       }),
@@ -747,7 +740,7 @@ export function registerCatalogTools(server: McpServer, context: AppContext): vo
 interface AgentResolvers {
   resolveLlmConfig: (ref: number | string) => Promise<number>;
   resolveSurface: (ref: number | string) => Promise<number>;
-  resolveGroup: (ref: number | string | null) => Promise<number | null>;
+  resolveAgentLabels: (refs: Array<number | string>) => Promise<number[]>;
 }
 
 interface AgentBodyInput {
@@ -760,11 +753,10 @@ interface AgentBodyInput {
   max_iter?: number;
   max_rpm?: number;
   max_execution_time?: number;
-  prompt_caching_enabled?: boolean;
   max_retry_limit?: number;
   default_temperature?: number;
   metadata?: Record<string, unknown>;
-  group?: number | string | null;
+  labels?: Array<number | string>;
 }
 
 async function resolveDefaultSurfaces(
@@ -794,7 +786,7 @@ async function buildAgentRequest(
   if (body.default_surfaces !== undefined) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
-  if (body.group !== undefined) request.group = await resolvers.resolveGroup(body.group);
+  if (body.labels !== undefined) request.labels = await resolvers.resolveAgentLabels(body.labels);
   assignAgentKnobs(request, body);
   return request;
 }
@@ -815,7 +807,7 @@ async function buildAgentPatch(
   if (body.default_surfaces !== undefined) {
     request.default_surfaces = await resolveDefaultSurfaces(body.default_surfaces, resolvers.resolveSurface);
   }
-  if (body.group !== undefined) request.group = await resolvers.resolveGroup(body.group);
+  if (body.labels !== undefined) request.labels = await resolvers.resolveAgentLabels(body.labels);
   assignAgentKnobs(request, body);
   return request;
 }
@@ -825,7 +817,6 @@ function assignAgentKnobs(request: Partial<CreateAgentDefinitionRequest>, body: 
   if (body.max_rpm !== undefined) request.max_rpm = body.max_rpm;
   if (body.max_execution_time !== undefined) request.max_execution_time = body.max_execution_time;
   if (body.use_default_llm_config !== undefined) request.use_default_llm_config = body.use_default_llm_config;
-  if (body.prompt_caching_enabled !== undefined) request.prompt_caching_enabled = body.prompt_caching_enabled;
   if (body.max_retry_limit !== undefined) request.max_retry_limit = body.max_retry_limit;
   if (body.default_temperature !== undefined) request.default_temperature = body.default_temperature;
   if (body.metadata !== undefined) request.metadata = body.metadata;
@@ -844,8 +835,8 @@ function mergeSurfaceBody(
   const merged: SurfaceBodyInput = {
     instructions: body.instructions ?? current.instructions,
     owner_agent: body.owner_agent !== undefined ? body.owner_agent : current.owner_agent,
-    // Not carried over: an omitted group stays as stored, and the backend ungroups a surface that gains an owner.
-    group: body.group,
+    // Not carried over: omitted labels stay as stored, and the backend clears them on a surface that gains an owner.
+    labels: body.labels,
     python_tools:
       body.python_tools ?? current.python_tools.map((entry) => ({ tool: entry.python_tool, mode: entry.mode })),
     mcp_tools: body.mcp_tools ?? current.mcp_tools.map((entry) => ({ tool: entry.mcp_tool, mode: entry.mode })),

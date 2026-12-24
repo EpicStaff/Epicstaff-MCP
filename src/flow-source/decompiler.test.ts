@@ -5,6 +5,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { compileFlow } from '../compiler/index.js';
+import { buildBulkSavePayload } from '../graph/bulk-save.js';
+import { getNodeDiff } from '../graph/diff.js';
+import { buildRemoteState } from '../graph/remote-state.js';
+import { resolveApprovers } from '../pusher/graph.js';
 import type { Venv } from '../api/venvs.js';
 import type { GraphDto } from '../models/graph.js';
 import { decompileFlow, type DecompilerDeps } from './decompiler.js';
@@ -158,7 +162,6 @@ function buildStubDeps(dto: GraphDto): DecompilerDeps {
           max_iter: 25,
           max_rpm: 10,
           max_execution_time: 600,
-          prompt_caching_enabled: false,
           max_retry_limit: 2,
           default_temperature: 0,
           created_at: null,
@@ -518,6 +521,86 @@ describe('decompileFlow', () => {
     expect(compiled['route']?.data).toMatchObject({
       table: { default_llm_config: null, use_default_llm_config: true, fallback_llm_config: { $ref: 'llm_configs.existing:backup' } },
     });
+  });
+
+  it('pulls a human-approval node and pushes it back unchanged: routes, form and approver emails', async () => {
+    const dto = buildGraphDto();
+    dto.human_approval_node_list = [
+      {
+        id: 12,
+        graph: 42,
+        node_number: 4,
+        node_name: 'approve',
+        message: 'Send to {name}?',
+        response_type: 'choices',
+        choices: ['Yes', 'Later'],
+        allow_multiple_choices: false,
+        allow_other_answer: true,
+        timeout_enabled: true,
+        timeout_seconds: 3600,
+        input_map: { name: 'variables.topic' },
+        output_variable_path: 'variables.decision',
+        approver_user_ids: [5],
+        approvers: [{ id: 5, name: 'Ada', email: 'ada@example.com' }],
+        approved_next_node_id: null,
+        rejected_next_node_id: null,
+        answered_next_node_id: 5,
+        timeout_next_node_id: null,
+        metadata: nodeMetadata(900, 900),
+      },
+    ];
+
+    const { lock } = await decompileFlow(buildStubDeps(dto), 42, targetDir);
+
+    const { source, diagnostics } = await loadFlowDirectory(targetDir);
+    expect(diagnostics).toEqual([]);
+    const pulled = source!.flow.nodes['approve'];
+    expect(pulled).toMatchObject({
+      type: 'human-approval',
+      approvers: ['ada@example.com'],
+      choices: ['Yes', 'Later'],
+      allow_other_answer: true,
+      timeout_seconds: 3600,
+      answered_next_node: 'My_Node',
+    });
+    expect(pulled).not.toHaveProperty('timeout_next_node');
+
+    const artifact = await compileFlow(targetDir);
+    expect(artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error')).toEqual([]);
+    const lookups: string[] = [];
+    const graphs = { approverCandidates: async (_id: number, search: string) => (lookups.push(search), []) };
+    await resolveApprovers(graphs, dto, artifact.graph);
+    // The stored approver is read from the graph, not looked up again.
+    expect(lookups).toEqual([]);
+
+    const created = buildBulkSavePayload({ graphId: 42, desired: artifact.graph, remote: { nodes: [], edges: [] }, saveVersion: 7 });
+    const item = created.human_approval_node_list[0]!;
+    expect(item).toMatchObject({
+      message: 'Send to {name}?',
+      approver_user_ids: [5],
+      timeout_enabled: true,
+      timeout_seconds: 3600,
+      answered_next_node_id: null,
+      timeout_next_node_id: null,
+    });
+    expect(item.answered_next_node_temp_id).toBe(artifact.graph.nodes.find((node) => node.node_name === 'My_Node')!.id);
+
+    // Bound to its backend rows, the pulled node is no change.
+    const remote = buildRemoteState(dto);
+    for (const node of artifact.graph.nodes) node.backendId = lock.entities[`nodes.${node.node_name}`]?.backendId ?? null;
+    const diff = getNodeDiff(remote, artifact.graph);
+    const approvalChanges = Object.values(diff).flatMap((bucket) => bucket.toUpdate).filter((update) => update.current.node_name === 'approve');
+    expect(approvalChanges).toEqual([]);
+  });
+
+  it('resolveApprovers looks up a new email and refuses someone who is not a member', async () => {
+    const dto = buildGraphDto();
+    const node = (approver: string) => ({ type: 'human-approval', node_name: 'approve', data: { approver_user_ids: [approver] } });
+    const graphs = { approverCandidates: async () => [{ id: 9, name: 'Bo', email: 'bo@example.com' }] };
+    const known = { nodes: [node('Bo@Example.com')], edges: [] };
+    await resolveApprovers(graphs, dto, known as never);
+    expect(known.nodes[0]!.data.approver_user_ids).toEqual([9]);
+    await expect(resolveApprovers(graphs, dto, { nodes: [node('no@example.com')], edges: [] } as never)).rejects.toThrow(/not an active member/);
   });
 
   it('writes a placeholder (with a warning) for a subgraph whose target flow was deleted', async () => {

@@ -1,10 +1,10 @@
 {
   "epicstaff": {
     "repo": "EpicStaff/EpicStaff",
-    "branch": "release/v1.7.x",
-    "commit": "8f529154a02f468e840145ae8dd34a58a5358a8f",
-    "synced_at": "2026-12-10",
-    "release_line": "1.7",
+    "branch": "release/v1.8.x",
+    "commit": "ee43977220fc7b8be729d348213d905751e73bbc",
+    "synced_at": "2026-12-24",
+    "release_line": "1.8",
     "status": "release"
   }
 }

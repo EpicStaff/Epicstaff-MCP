@@ -55,9 +55,9 @@ Every reference input accepts **either a backend id (number) or the exact existi
 
 - `create_agent` / `update_agent`: `llm_config` (or `use_default_llm_config: true` for the org default
   agent model), `fallback_llm_config` (used when the primary fails with a transient error; must differ
-  from `llm_config`), `default_surfaces[].surface`, `group`. `prompt_caching_enabled` turns on Claude
-  prompt caching (ignored for other models).
-- `create_surface` / `update_surface`: `owner_agent`, `group`, `python_tools[].tool`, `mcp_tools[].tool`,
+  from `llm_config`), `default_surfaces[].surface`, `labels`. Prompt caching is a setting of the LLM
+  config (`params: { cache_control: true }`), not of the agent.
+- `create_surface` / `update_surface`: `owner_agent`, `labels`, `python_tools[].tool`, `mcp_tools[].tool`,
   `knowledge[].collection`
 - `create_collection` / `attach_rag`: `embedder`, `llm_config`
 
@@ -143,11 +143,14 @@ the chunks indexing actually stored for a document (empty or garbled text, chunk
 - **Key-value tables:** `list_key_value_tables`, `create_key_value_table`, `update_key_value_table`,
   `delete_key_value_table`, `list_key_value_entries`, `write_key_value_entries` (hand-edit entries
   that key-value nodes read).
-- **Labels:** `list_labels`, `create_label`, `update_label`, `delete_label` (scope `flow`, `tool` or
-  `agent`); tag a flow with `set_flow_labels`, a tool with the `labels` field of its create/update tool.
-  Scope `agent` holds the flat agent groups: put an agent or a shared surface in one with the `group`
-  field of its create/update tool (`null` ungroups; an owned surface cannot be grouped). Deleting a
-  group ungroups its members.
+- **Labels:** `list_labels`, `create_label`, `update_label`, `delete_label` (scope `flow`, `tool`,
+  `agent` or `surface`); tag a flow with `set_flow_labels`, a tool, agent or surface with the `labels` field
+  of its create/update tool (`[]` clears them). A surface owned by an agent cannot have labels. Built-in
+  labels come with EpicStaff.
+- **Decision models:** `list_decision_configs` (`include_models` for what a new one can use),
+  `create_decision_config`, `update_decision_config`, `delete_decision_config` — what the decision prompts of
+  classification tables answer with (called System One before EpicStaff 1.8). Provider `llm` links an LLM
+  config instead of naming a model. Deleted for good.
 - **Flows:** `copy_flow`, `delete_flow`, `list_graph_versions`, `create_graph_version`,
   `restore_graph_version` (overwrite in place with a backup version, or `mode: new_flow`),
   `export_entities` / `import_entities` (EpicStaff export archives of flows, python tools, MCP
@@ -157,11 +160,10 @@ the chunks indexing actually stored for a document (empty or garbled text, chunk
 - **Recycle bin:** `list_recycle_bin`, `restore_from_recycle_bin`, `purge_from_recycle_bin`,
   `empty_recycle_bin` (every bin of the organization at once — see below).
 - **Saved list filters:** `list_filter_presets`, `create_filter_preset`, `update_filter_preset`,
-  `delete_filter_preset` — the user's own named filters of the EpicStaff flows / tools pages
-  (scope `flow` or `tool`); they change only what those pages list.
+  `delete_filter_preset` — the user's own named filters of the EpicStaff flows page;
+  they change only what that page lists.
 - **Voice:** voice configs, an agent's voice settings, Twilio voice channels and voice chat history
-  have their own skill — `es-voice`. `update_default_models` also sets the legacy
-  `voice_llm_config` / `transcription_llm_config` slots (`list_voice_configs include_legacy`).
+  have their own skill — `es-voice`.
 
 Create tools are **org-unique by name**: a name clash returns a message telling you to use
 the matching `update_*` (or pick a new name) — it is never silently swallowed.

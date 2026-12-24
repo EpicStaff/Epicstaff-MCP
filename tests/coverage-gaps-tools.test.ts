@@ -282,29 +282,29 @@ describe('coverage-gap tools (mock backend)', () => {
 
   // ----- filter presets --------------------------------------------------------------
 
-  it('filter preset tools list, create, update (by name) and delete flow and tool presets', async () => {
+  it('filter preset tools list, create, update (by name) and delete the flows page presets', async () => {
     const preset = { id: 4, name: 'Billing', filter_body: { sortOrder: 'name_asc' }, created_at: 'c', updated_at: 'u' };
     route('GET /api/flow-filter-presets/', { status: 200, body: { count: 1, results: [preset] } });
-    route('POST /api/tool-filter-presets/', (request) => ({ status: 201, body: { ...preset, id: 9, ...(request.body as object) } }));
+    route('POST /api/flow-filter-presets/', (request) => ({ status: 201, body: { ...preset, id: 9, ...(request.body as object) } }));
     route('PATCH /api/flow-filter-presets/4/', (request) => ({ status: 200, body: { ...preset, ...(request.body as object) } }));
     route('DELETE /api/flow-filter-presets/4/', { status: 204 });
 
-    const listed = await call('list_filter_presets', { scope: 'flow' });
+    const listed = await call('list_filter_presets');
     expect(requests('GET', '/api/flow-filter-presets/')[0]?.query.get('limit')).toBe('1000');
-    expect(listed.body.data).toEqual([{ scope: 'flow', id: 4, name: 'Billing', filter_body: { sortOrder: 'name_asc' }, updated_at: 'u' }]);
+    expect(listed.body.data).toEqual([{ id: 4, name: 'Billing', filter_body: { sortOrder: 'name_asc' }, updated_at: 'u' }]);
 
-    await call('create_filter_preset', { scope: 'tool', name: 'Unused', filter_body: { unusedOnly: true } });
-    expect(requests('POST', '/api/tool-filter-presets/')[0]?.body).toEqual({ name: 'Unused', filter_body: { unusedOnly: true } });
+    await call('create_filter_preset', { name: 'Recent', filter_body: { sortOrder: 'last_modified' } });
+    expect(requests('POST', '/api/flow-filter-presets/')[0]?.body).toEqual({ name: 'Recent', filter_body: { sortOrder: 'last_modified' } });
 
-    const updated = await call('update_filter_preset', { scope: 'flow', preset: 'billing', filter_body: { sortOrder: 'last_modified' } });
+    const updated = await call('update_filter_preset', { preset: 'billing', filter_body: { sortOrder: 'last_modified' } });
     expect(updated.isError, JSON.stringify(updated.body)).toBe(false);
     expect(requests('PATCH', '/api/flow-filter-presets/4/')[0]?.body).toEqual({ filter_body: { sortOrder: 'last_modified' } });
 
-    const nothing = await call('update_filter_preset', { scope: 'flow', preset: 4 });
+    const nothing = await call('update_filter_preset', { preset: 4 });
     expect(nothing.body.error).toMatch(/Nothing to change/);
 
-    const deleted = await call('delete_filter_preset', { scope: 'flow', preset: 4 });
-    expect(deleted.body.data).toEqual({ deleted: { scope: 'flow', id: 4 } });
+    const deleted = await call('delete_filter_preset', { preset: 4 });
+    expect(deleted.body.data).toEqual({ deleted: { id: 4 } });
   });
 
   // ----- recycle bin -----------------------------------------------------------------

@@ -77,7 +77,9 @@ export function isStorageFileRef(value: unknown): value is StorageFileRef {
 }
 
 /** Prefix of every org Secret the MCP creates, so its secrets are recognisable in the UI. */
-export const SECRET_NAME_PREFIX = 'es-mcp:';
+export const SECRET_NAME_PREFIX = 'es-mcp.';
+/** The prefix before 1.8.0. EpicStaff 1.8 refuses ":" in a new secret's name but keeps the stored ones. */
+const LEGACY_SECRET_NAME_PREFIX = 'es-mcp:';
 
 /**
  * Deterministic Secret name for the value of environment variable `envName` — the
@@ -85,4 +87,8 @@ export const SECRET_NAME_PREFIX = 'es-mcp:';
  */
 export function secretName(envName: string): string {
   return `${SECRET_NAME_PREFIX}${envName}`;
+}
+
+export function legacySecretName(envName: string): string {
+  return `${LEGACY_SECRET_NAME_PREFIX}${envName}`;
 }

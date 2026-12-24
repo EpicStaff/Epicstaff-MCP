@@ -748,23 +748,23 @@ describe('buildRemoteState', () => {
     });
   });
 
-  it('carries System One prompt fields from the read to the restore payload, inventing no kind', () => {
+  it('carries decision prompt fields from the read to the restore payload, inventing no kind', () => {
     const dto = makeDto();
     const cdtDto = dto.classification_decision_table_node_list![0]!;
-    const systemOne = {
+    const decisionPrompt = {
       id: 401,
       prompt_key: 's1',
-      kind: 'system_one',
+      kind: 'decision',
       prompt_text: '',
       llm_config: null,
-      system_one_config: 7,
+      decision_config: 7,
       questions: { q1: { text: 'Is it urgent?' } },
       input_map: { ticket: 'variables.ticket' },
       output_schema: {},
       result_variable: 'urgent',
       variable_mappings: {},
     };
-    cdtDto.prompt_configs = [...cdtDto.prompt_configs, systemOne];
+    cdtDto.prompt_configs = [...cdtDto.prompt_configs, decisionPrompt];
 
     const remote = buildRemoteState(dto);
     // The unchanged graph still diffs clean with the new fields in place.
@@ -774,10 +774,22 @@ describe('buildRemoteState', () => {
     for (const node of restored.nodes) node.backendId = null;
     const payload = buildBulkSavePayload({ graphId: 1, desired: restored, remote: { nodes: [], edges: [] }, saveVersion: 1 });
     const prompts = payload.classification_decision_table_node_list[0]!.prompt_configs;
-    const { id: _id, ...systemOneWrite } = systemOne;
-    expect(prompts.find((p) => p.prompt_key === 's1')).toStrictEqual(systemOneWrite);
-    // The llm prompt was read without System One fields (an older backend): none are sent.
+    const { id: _id, ...decisionWrite } = decisionPrompt;
+    expect(prompts.find((p) => p.prompt_key === 's1')).toStrictEqual(decisionWrite);
+    // The llm prompt was read without decision-model fields (an older backend): none are sent.
     expect(prompts.find((p) => p.prompt_key === 'p1')).not.toHaveProperty('kind');
+  });
+
+  it('reads the System One fields of a dump taken before EpicStaff 1.8 under their new names', () => {
+    const dto = makeDto();
+    const cdtDto = dto.classification_decision_table_node_list![0]!;
+    const old = { ...cdtDto.prompt_configs[0]!, prompt_key: 's1', kind: 'system_one', system_one_config: 7 };
+    cdtDto.prompt_configs = [old];
+
+    const payload = buildBulkSavePayload({ graphId: 1, desired: buildRemoteState(dto), remote: { nodes: [], edges: [] }, saveVersion: 1 });
+    const prompt = payload.classification_decision_table_node_list[0]!.prompt_configs[0]!;
+    expect(prompt).toMatchObject({ kind: 'decision', decision_config: 7 });
+    expect(prompt).not.toHaveProperty('system_one_config');
   });
 
   it('detects exactly one update when a single field changes', () => {

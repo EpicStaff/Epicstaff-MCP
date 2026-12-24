@@ -83,7 +83,7 @@ nested JSON. The object model is for *your* structuring discipline; the backend 
      stored. Add `provider:` for a model several providers share or one the catalog does not list
      (azure, ollama, openrouter …); endpoint fields go in `base_url:` / `connection: { api_version: … }`.
      A provider key goes in `api_key_env: <ENV_NAME>` (never the value): push stores it as the org
-     secret `es-mcp:<ENV_NAME>`. Same for a telegram trigger's `bot_token_env`. Never name
+     secret `es-mcp.<ENV_NAME>`. Same for a telegram trigger's `bot_token_env`. Never name
      `EPICSTAFF_*` / `ES_MCP_*` variables there — they are the MCP server's own credentials and
      are rejected.
    - `tools` — `python_code_tools` / `mcp_tools` / `tool_configs` the agents need.
@@ -127,6 +127,11 @@ nested JSON. The object model is for *your* structuring discipline; the backend 
      - Values remembered across runs → `key-value` (`table` by name — created on push if missing —
        `mode: read|write|delete`, `entries: [{ key, value }]`). Read entries write each stored value
        to their own `value` path (that is the node's output; it has no `output_variable_path`).
+     - A person must decide first (send, pay, delete) → `human-approval` (`message` template, `approvers`
+       by email, `response_type: boolean|choices|text`). It pauses the run and routes by outcome on the
+       node (`approved_next_node`, `rejected_next_node`, `answered_next_node`, `timeout_next_node`), never
+       by edges. Ask the user who approves; without approvers the run does not pause. A flow with one
+       can be embedded only with `separate_session: true` on the subgraph node.
      - Webhook / telegram triggers are pushed without a webhook trigger (path/provider); the user
        attaches one in the EpicStaff editor, and repushes keep it.
 3. Call `describe_node_types` for the catalog of node types — each type's fields plus runtime

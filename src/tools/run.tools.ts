@@ -79,7 +79,7 @@ export function registerRunTools(server: McpServer, context: AppContext): void {
         const result = await sessions.runGraph(graph_id, initial_state ?? {});
         return {
           session_id: result.session_id,
-          next: 'Poll get_session_updates until the status is terminal (end/error/stop/expired) or wait_for_user.',
+          next: 'Poll get_session_updates until the status is terminal (end/error/stop/expired) or wait_for_user (an approver must answer: list_approval_requests).',
         };
       }),
   );
@@ -211,7 +211,7 @@ export function registerRunTools(server: McpServer, context: AppContext): void {
       title: 'Poll session status',
       description:
         'Lightweight status poll for a running session (the headless substitute for the UI SSE stream). ' +
-        'Statuses: pending, run, wait_for_user (waiting for human input — the MCP has no reply tool; answer-to-llm was removed upstream), end, error, stop, expired.',
+        'Statuses: pending, run, wait_for_user (paused at a human-approval node until an approver answers — list_approval_requests), end, error, stop, expired.',
       inputSchema: {
         session_id: z.number().int(),
       },

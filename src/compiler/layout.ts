@@ -64,6 +64,7 @@ export const LAYOUT_NODE_TYPES = {
     SCHEDULE_TRIGGER: 'schedule-trigger',
     KNOWLEDGE_RETRIEVER: 'knowledge-retriever',
     KEY_VALUE: 'key-value',
+    HUMAN_APPROVAL: 'human-approval',
 } as const;
 
 // ── Spacing constants (identical to the frontend values) ───────────────────
@@ -103,6 +104,9 @@ function getPortSortKey(portRole: string): number {
         if (m) return parseInt(m[1]!, 10);
         return 9_999;
     }
+    // Ports top to bottom: approved / answered, rejected, timeout.
+    if (portRole === 'human-approval-rejected') return 1;
+    if (portRole === 'human-approval-timeout') return 2;
     if (portRole === 'decision-default') return 100_000;
     if (portRole === 'decision-error') return 100_001;
     return 0;

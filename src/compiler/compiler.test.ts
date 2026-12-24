@@ -323,7 +323,7 @@ flow:
     expect(errors[0]!.message).toMatch(/conditional edges were removed from EpicStaff.*decision-table/);
   });
 
-  it('sends use_default_llm_config instead of llm_config, and warns about the agent fields EpicStaff 1.7 removed', async () => {
+  it('sends use_default_llm_config instead of llm_config, and warns about the agent fields EpicStaff removed', async () => {
     writeFlow(`
 meta: { name: agent-defaults }
 flow:
@@ -343,12 +343,34 @@ agents:
     const payloadOf = (name: string) => artifact.entities.find((plan) => plan.key === `agents.${name}`)?.payload;
     expect(payloadOf('on_default')).toMatchObject({ use_default_llm_config: true });
     expect(payloadOf('on_default')).not.toHaveProperty('llm_config');
-    expect(payloadOf('own')).toMatchObject({ prompt_caching_enabled: true });
     expect(payloadOf('own')).not.toHaveProperty('use_default_llm_config');
     expect(payloadOf('own')).not.toHaveProperty('cache');
+    expect(payloadOf('own')).not.toHaveProperty('prompt_caching_enabled');
     expect(payloadOf('own')).not.toHaveProperty('fcm_llm_config');
     const warned = artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'warning').map((diagnostic) => diagnostic.path);
-    expect(warned).toEqual(expect.arrayContaining(['agents.own.cache', 'agents.own.fcm_llm_config']));
+    expect(warned).toEqual(expect.arrayContaining(['agents.own.cache', 'agents.own.fcm_llm_config', 'agents.own.prompt_caching_enabled']));
+  });
+
+  it('refuses a human-approval node with an edge out, a route of another form or a timeout route without a timeout', async () => {
+    writeFlow(`
+meta: { name: approval }
+flow:
+  nodes:
+    start: { type: start }
+    ok: { type: human-approval, message: "Go?", approvers: [a@example.com], approved_next_node: finish }
+    bad: { type: human-approval, message: "Which?", response_type: choices, choices: [A, a], approved_next_node: finish, timeout_next_node: finish }
+    finish: { type: end }
+  edges:
+    - { from: start, to: ok }
+    - { from: bad, to: finish }
+`);
+    const artifact = await compileFlow(flowDir);
+    const errors = artifact.diagnostics.filter((diagnostic) => diagnostic.severity === 'error').map((diagnostic) => diagnostic.path);
+    expect(errors).toEqual(
+      expect.arrayContaining(['flow.nodes.bad.choices', 'flow.nodes.bad.approved_next_node', 'flow.nodes.bad.timeout_next_node']),
+    );
+    expect(errors.some((path) => path.startsWith('flow.edges[1]'))).toBe(true);
+    expect(errors.some((path) => path.startsWith('flow.nodes.ok'))).toBe(false);
   });
 
   it('refuses an agent with neither llm_config nor use_default_llm_config, or with both', async () => {

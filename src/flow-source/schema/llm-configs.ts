@@ -35,9 +35,10 @@ const llmParamsSchema = z
   })
   .default({})
   .describe(
-    'Extra settings: model settings the model takes (top_p, seed, stop, reasoning_effort, top_k, …; the backend refuses ' +
+    'Extra settings: model settings the model takes (top_p, seed, stop, reasoning_effort, top_k, cache_control: true for prompt caching on models that offer it, …; the backend refuses ' +
       'one the model does not support) and the config fields timeout, context_window ≥ 1000, extra_headers, ' +
-      'input_cost_per_token / output_cost_per_token, is_visible.',
+      'input_cost_per_token / output_cost_per_token (both together), cache_read_cost_per_token / ' +
+      'cache_write_cost_per_token (need the two base prices), is_visible.',
   );
 
 export const llmConfigSchema = z
@@ -83,7 +84,7 @@ export const llmConfigSchema = z
       ),
     api_key_env: credentialEnvName(
       'Name of the environment variable that holds the provider API key. The key value itself never lives in flow source: ' +
-        'on push it is stored as an org Secret (named "es-mcp:<ENV>") and the LLM config references that secret. ' +
+        'on push it is stored as an org Secret (named "es-mcp.<ENV>") and the LLM config references that secret. ' +
         'EPICSTAFF_* / ES_MCP_* names are rejected.',
     ).optional(),
     params: llmParamsSchema,

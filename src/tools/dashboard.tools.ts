@@ -95,7 +95,7 @@ export function registerDashboardTools(server: McpServer, context: AppContext): 
               `${DASHBOARD_SOURCE_ORDERINGS.join(' | ')} (default total). total = total tokens.`,
           ),
         ascending: z.boolean().default(false).describe('Sort lowest first (default highest first).'),
-        graph_ids: z.array(z.number().int().positive()).optional().describe('Only these flows (flows, triggers).'),
+        graph_ids: z.array(z.number().int().positive()).optional().describe('Only these flows (flows, sources, triggers).'),
         source_kinds: z.array(z.enum(DASHBOARD_SOURCE_KINDS)).optional().describe('Only these kinds of source (sources).'),
         trigger_types: z.array(z.enum(DASHBOARD_TRIGGER_TYPES)).optional().describe('Only these triggers (triggers).'),
         limit: z.number().int().min(1).max(PAGE_MAX).default(20).describe(`Rows per page (flows, sources, triggers; max ${PAGE_MAX}).`),
@@ -147,6 +147,7 @@ export function registerDashboardTools(server: McpServer, context: AppContext): 
                   ...range,
                   ordering: orderingFor('sources', args.order_by, ascending),
                   source_kind: args.source_kinds,
+                  graph_id: args.graph_ids,
                   ...page,
                 });
                 return { ...range, ...pageOf(response, offset) };

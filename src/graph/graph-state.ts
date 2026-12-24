@@ -10,6 +10,7 @@
  */
 
 import type { AgentNodeTaskUi } from '../models/nodes/agent-node.js';
+import type { HumanApprovalNodeData } from '../models/nodes/human-approval-node.js';
 import type { KeyValueNodeData } from '../models/nodes/key-value-node.js';
 import type { KnowledgeRetrieverNodeData } from '../models/nodes/knowledge-retriever-node.js';
 import type { CustomPythonCode } from '../models/nodes/python-node.js';
@@ -151,6 +152,11 @@ export interface KeyValueGraphNode extends GraphNodeBase {
   data: KeyValueNodeData;
 }
 
+export interface HumanApprovalGraphNode extends GraphNodeBase {
+  type: 'human-approval';
+  data: HumanApprovalNodeData;
+}
+
 /** Mirrors the frontend's `ScheduleTriggerNodeData` draft state. */
 export interface ScheduleTriggerGraphNodeData {
   isActive: boolean;
@@ -232,9 +238,9 @@ export interface CdtPromptConfigState {
   output_schema?: Record<string, unknown> | string | null;
   result_variable?: string;
   variable_mappings?: Record<string, string>;
-  /** System One fields (EpicStaff 1.5+), kept exactly as read; absent when the backend sent none. */
+  /** Decision-model fields, kept exactly as read; absent when the backend sent none. */
   kind?: string;
-  system_one_config?: number | null;
+  decision_config?: number | null;
   questions?: Record<string, unknown>;
   input_map?: Record<string, string>;
 }
@@ -307,7 +313,8 @@ export type GraphNode =
   | DecisionTableGraphNode
   | ClassificationDecisionTableGraphNode
   | KnowledgeRetrieverGraphNode
-  | KeyValueGraphNode;
+  | KeyValueGraphNode
+  | HumanApprovalGraphNode;
 
 export type GraphNodeType = GraphNode['type'];
 

@@ -1,6 +1,6 @@
 ---
 name: es-admin
-description: Administer an EpicStaff instance and workspace — the configured user's account and personal API keys, first-run setup of a fresh instance, users, organization memberships, roles, everyone's API keys, organizations, plugins (discovery, grants, suspend, uninstall), the audit trail (search, saved presets) and the dashboard (usage, costs, live sessions). Use when the user asks who has access to what, to onboard/offboard people, change roles or permissions, issue/revoke API keys, manage plugins, look into what ran (audit) or how flows are doing and what they cost (dashboard), or set up a brand-new instance. Not for building flows.
+description: Administer an EpicStaff instance and workspace — the configured user's account and personal API keys, first-run setup of a fresh instance, users, organization memberships, roles, everyone's API keys, organizations, spend limits and allowed models, plugins (discovery, grants, suspend, uninstall), the audit trail (search, saved presets) and the dashboard (usage, costs, live sessions). Use when the user asks who has access to what, to onboard/offboard people, change roles or permissions, issue/revoke API keys, manage plugins, look into what ran (audit) or how flows are doing and what they cost (dashboard), or set up a brand-new instance. Not for building flows.
 ---
 
 # Administer EpicStaff
@@ -43,6 +43,8 @@ yet: then start at **First-run setup**.
 | Everyone's API keys | `api_keys` permission | `admin_list_api_keys`, `admin_revoke_api_key` |
 | Accounts | superadmin | `admin_list_users`, `admin_create_user`, `admin_set_user_active`, `admin_set_user_superadmin` |
 | Organizations | list / rename: `organizations` permission; create / (de)activate: superadmin | `admin_list_organizations`, `admin_create_organization`, `admin_rename_organization`, `admin_set_organization_active` |
+| Spend limits of the active organization | `organizations: update` there, signed-in session | `get_spend_limits`, `update_spend_limits` (USD per day / week / month / year; a reached limit stops model calls until the reset) |
+| Allowed models | `organizations` permission there | `admin_get_model_policy` (`selectable_kind` lists what can be allowed), `admin_update_model_policy` (a list replaces the current one; `null` = every model, `[]` = none) |
 | Plugins in the active organization | members; activity and service accounts need `audit: read` | `list_plugins`, `list_plugin_activity` |
 | Plugin administration | superadmin | `admin_list_plugins`, `admin_grant_plugin`, `admin_set_plugin_grant_state`, `admin_uninstall_plugin`, `admin_reinstall_plugin`, `list_plugin_activity(all_organizations)` |
 | Audit trail | `audit: read` in the active organization | `search_audit_log`, `list_audit_presets`, `create_audit_preset`, `update_audit_preset`, `delete_audit_preset` |
@@ -53,7 +55,7 @@ yet: then start at **First-run setup**.
 a change will be allowed.
 
 Admin tools are **cross-organization**: pass `organization` (id or name) explicitly; the active
-organization (`set_active_organization`) is not used for them. Plugins-in-org, audit and presets *are*
+organization (`set_active_organization`) is not used for them. Plugins-in-org, spend limits, audit and presets *are*
 scoped to the active organization.
 
 ## Common tasks

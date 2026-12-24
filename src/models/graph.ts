@@ -23,6 +23,7 @@ import type { BulkEdgeCreate, BulkEdgeUpdate, EdgeDto } from './nodes/edge.js';
 import type { EndNodeDto, EndNodeWrite } from './nodes/end-node.js';
 import type { FileExtractorNodeDto, FileExtractorNodeWrite } from './nodes/file-extractor-node.js';
 import type { GraphNoteDto, GraphNoteWrite } from './nodes/note-node.js';
+import type { HumanApprovalNodeDto, HumanApprovalNodeWrite } from './nodes/human-approval-node.js';
 import type { KeyValueNodeDto, KeyValueNodeWrite } from './nodes/key-value-node.js';
 import type {
   KnowledgeRetrieverNodeDto,
@@ -106,6 +107,8 @@ export interface GraphDto extends GetGraphLightRequest {
   schedule_trigger_node_list: ScheduleTriggerNodeDto[];
   knowledge_node_list: KnowledgeRetrieverNodeDto[];
   key_value_node_list: KeyValueNodeDto[];
+  /** EpicStaff 1.8+; absent in older dumps. */
+  human_approval_node_list?: HumanApprovalNodeDto[];
 }
 
 export interface CreateGraphDtoRequest {
@@ -183,6 +186,7 @@ export interface BulkDeletedBlock {
   classification_decision_table_node_ids: number[];
   knowledge_node_ids: number[];
   key_value_node_ids: number[];
+  human_approval_node_ids: number[];
   edge_ids: number[];
 }
 
@@ -208,6 +212,7 @@ export interface BulkSavePayload {
   classification_decision_table_node_list: BulkItem<ClassificationDecisionTableNodeWrite>[];
   knowledge_node_list: BulkItem<KnowledgeRetrieverNodeWrite>[];
   key_value_node_list: BulkItem<KeyValueNodeWrite>[];
+  human_approval_node_list: BulkItem<HumanApprovalNodeWrite>[];
   edge_list: (BulkEdgeCreate | BulkEdgeUpdate)[];
   deleted: BulkDeletedBlock;
 }

@@ -51,13 +51,19 @@ export function normalizeCdtSectionColor(color?: string | null): string {
   return match ?? trimmed.toUpperCase();
 }
 
-type SystemOnePromptFields = Pick<PromptConfigDto, 'kind' | 'system_one_config' | 'questions' | 'input_map'>;
+type DecisionPromptFields = Pick<PromptConfigDto, 'kind' | 'decision_config' | 'questions' | 'input_map'>;
 
-/** The System One fields a prompt config carries, only those present (none invented). */
-export function systemOnePromptFields(config: SystemOnePromptFields): SystemOnePromptFields {
+/**
+ * The decision-model fields a prompt config carries, only those present (none invented). A graph dumped
+ * before EpicStaff 1.8 holds them under their old names (`system_one`), which 1.8 refuses.
+ */
+export function decisionPromptFields(
+  config: DecisionPromptFields & { system_one_config?: number | null },
+): DecisionPromptFields {
+  const decisionConfig = config.decision_config !== undefined ? config.decision_config : config.system_one_config;
   return {
-    ...(config.kind !== undefined ? { kind: config.kind } : {}),
-    ...(config.system_one_config !== undefined ? { system_one_config: config.system_one_config } : {}),
+    ...(config.kind !== undefined ? { kind: config.kind === 'system_one' ? 'decision' : config.kind } : {}),
+    ...(decisionConfig !== undefined ? { decision_config: decisionConfig } : {}),
     ...(config.questions !== undefined ? { questions: config.questions } : {}),
     ...(config.input_map !== undefined ? { input_map: config.input_map } : {}),
   };
@@ -71,9 +77,9 @@ export interface PromptConfigDto {
   output_schema: Record<string, unknown> | string | null;
   result_variable: string;
   variable_mappings: Record<string, string>;
-  /** `llm` or `system_one` (EpicStaff 1.5+); absent on older backends. */
+  /** `llm` or `decision` (called `system_one` before EpicStaff 1.8). */
   kind?: string;
-  system_one_config?: number | null;
+  decision_config?: number | null;
   questions?: Record<string, unknown>;
   input_map?: Record<string, string>;
 }
@@ -90,7 +96,7 @@ export interface PromptConfigWrite {
    * a changed kind on an existing one, so a default is never invented.
    */
   kind?: string;
-  system_one_config?: number | null;
+  decision_config?: number | null;
   questions?: Record<string, unknown>;
   input_map?: Record<string, string>;
 }

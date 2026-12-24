@@ -18,8 +18,8 @@ One responsibility: materialize the local flow on the server, safely.
    Repushing updates in place — the lockfile (`flow.lock.json`) maps names to backend ids. A
    push with nothing to change reports `changed: false` / "no changes" and does not touch the
    graph (its `save_version` stays put); otherwise `nodes.changedFields` names, per rewritten node,
-   the fields that differed (e.g. `python_code.code`). If the lockfile's graph no longer exists (deleted in the
-   editor, or a lockfile from another instance), push recreates it, re-verifies the locked entity
+   the fields that differed (e.g. `python_code.code`). If the lockfile's graph is not in the active
+   organization (deleted in the editor, or a lockfile from another organization or instance), push recreates it, re-verifies the locked entity
    ids, and says so in `warnings` — relay that to the user. If push then reports that an entity
    "already exists in this organization, and flow.lock.json does not point at it", do not work
    around it: ask the user whether to reuse it (`{ existing: "<name>" }`), pull the flow that owns
@@ -37,7 +37,7 @@ One responsibility: materialize the local flow on the server, safely.
    `provision_knowledge` early (before the flow is fully authored) to start the slow indexing
    sooner — this push then reuses those collections instead of indexing from scratch.
    Credentials named by `api_key_env` / `bot_token_env` are read from the MCP server environment
-   and stored as org secrets `es-mcp:<ENV_NAME>` (reused by name on repush). The server's own
+   and stored as org secrets `es-mcp.<ENV_NAME>` (reused by name on repush). The server's own
    variables (`EPICSTAFF_*`, `ES_MCP_*`) are refused as credential sources. EpicStaff only lets a
    signed-in user manage secrets, so this needs `EPICSTAFF_USERNAME` / `EPICSTAFF_PASSWORD`. If push
    reports that a secret "holds a different value", the env value was rotated: confirm with the user,

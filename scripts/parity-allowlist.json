@@ -84,7 +84,7 @@
     {
       "pattern": "telegram-trigger-nodes/*",
       "category": "per-node-crud",
-      "reason": "CRUD is covered by the graph bulk save. Its webhook-info / register-webhook actions (Telegram webhook registration status) are not exposed yet \u2014 a backlog item for Telegram triggers."
+      "reason": "CRUD is covered by the graph bulk save. Its webhook-info / register-webhook actions (Telegram webhook registration status) are not exposed yet — a backlog item for Telegram triggers."
     },
     {
       "pattern": "flow-assistants/*",
@@ -94,7 +94,7 @@
     {
       "pattern": "plugin-nodes/*",
       "category": "machine-to-machine",
-      "reason": "The plugin node agent's API (desired state, packages, hook jobs, reports) \u2014 authenticated with node credentials, never by a user."
+      "reason": "The plugin node agent's API (desired state, packages, hook jobs, reports) — authenticated with node credentials, never by a user."
     },
     {
       "pattern": "plugin-runtime/*",
@@ -132,11 +132,6 @@
       "reason": "Key-value table reads and writes of a running session (the crew runtime), not a user API."
     },
     {
-      "pattern": "notify/email/",
-      "category": "machine-to-machine",
-      "reason": "The transport of the notification_tool an agent calls at run time (throttled, plugins refused). A tool for it would make MCP a mail relay; flows send mail through that tool."
-    },
-    {
       "pattern": "run-session/subscribe/*",
       "category": "browser-only",
       "reason": "The browser's SSE stream of a run; MCP polls sessions/{id}/get-updates/ and reads graph-session-messages/ instead."
@@ -169,7 +164,7 @@
     {
       "pattern": "profile/password-change/*",
       "category": "browser-only",
-      "reason": "Password change confirmed through an e-mailed code \u2014 a person's account action, not delegated to an agent."
+      "reason": "Password change confirmed through an e-mailed code — a person's account action, not delegated to an agent."
     },
     {
       "pattern": "profile/avatar/",
@@ -209,7 +204,7 @@
     {
       "pattern": "graph-rag/{}/",
       "category": "backlog",
-      "reason": "Read or detach one graph RAG \u2014 not exposed yet (see naive-rag/{}/)."
+      "reason": "Read or detach one graph RAG — not exposed yet (see naive-rag/{}/)."
     },
     {
       "pattern": "naive-rag/{}/document-configs/{}/",
@@ -219,7 +214,7 @@
     {
       "pattern": "naive-rag/{}/document-configs/bulk-delete/",
       "category": "backlog",
-      "reason": "Removing documents from a naive RAG without deleting them \u2014 not exposed yet."
+      "reason": "Removing documents from a naive RAG without deleting them — not exposed yet."
     },
     {
       "pattern": "graph-rag/{}/documents/*",
@@ -229,42 +224,37 @@
     {
       "pattern": "graph-rag/{}/visualization/",
       "category": "ui-preview",
-      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) \u2014 a visual read of an index, not exposed yet."
+      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) — a visual read of an index, not exposed yet."
     },
     {
       "pattern": "graph-rag/{}/entity/{}/",
       "category": "ui-preview",
-      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) \u2014 a visual read of an index, not exposed yet."
+      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) — a visual read of an index, not exposed yet."
     },
     {
       "pattern": "graph-rag/{}/relationship/{}/",
       "category": "ui-preview",
-      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) \u2014 a visual read of an index, not exposed yet."
+      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) — a visual read of an index, not exposed yet."
     },
     {
       "pattern": "graph-rag/{}/table-summary/",
       "category": "ui-preview",
-      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) \u2014 a visual read of an index, not exposed yet."
+      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) — a visual read of an index, not exposed yet."
     },
     {
       "pattern": "graph-rag/{}/tables/{}/",
       "category": "ui-preview",
-      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) \u2014 a visual read of an index, not exposed yet."
-    },
-    {
-      "pattern": "ai-models//*",
-      "category": "backlog",
-      "reason": "Model catalog behind the config form: providers per kind, models per provider, and one model's settings and connection schemas. MCP names a config's model by provider and name and lets the backend check the settings (create_llm_config); reading a model's schema is not exposed yet."
+      "reason": "Graph RAG explorer of the knowledge page (the entity graph, its tables and one entity's or relationship's description) — a visual read of an index, not exposed yet."
     },
     {
       "pattern": "process-rag-indexing/{}/{}/cancel/",
       "category": "backlog",
-      "reason": "Cancel a running indexing \u2014 not exposed yet."
+      "reason": "Cancel a running indexing — not exposed yet."
     },
     {
       "pattern": "naive-rag/suggest-search-params/",
       "category": "backlog",
-      "reason": "Suggested search settings for a surface's knowledge entry (editor helper) \u2014 not exposed yet."
+      "reason": "Suggested search settings for a surface's knowledge entry (editor helper) — not exposed yet."
     },
     {
       "pattern": "graph-rag/table-link-pairs/",
@@ -274,7 +264,7 @@
     {
       "pattern": "graph-rag/suggest-search-params/",
       "category": "backlog",
-      "reason": "Suggested graph search settings for a surface's knowledge entry (editor helper) \u2014 not exposed yet."
+      "reason": "Suggested graph search settings for a surface's knowledge entry (editor helper) — not exposed yet."
     },
     {
       "pattern": "admin/plugins/packages/*",
@@ -372,11 +362,6 @@
       "reason": "Single grant detail and its delete; the list, create, suspend and resume calls are covered, and deleting a grant purges data, which stays in the UI."
     },
     {
-      "pattern": "system-one-configs/*",
-      "category": "backlog",
-      "reason": "System One classifier configs (new in 1.5.0) — not exposed yet."
-    },
-    {
       "pattern": "custom-libraries/*",
       "category": "backlog",
       "reason": "The organization's private Python packages (custom libraries a venv installs with is_custom) — not exposed yet."
@@ -385,6 +370,56 @@
       "pattern": "custom-libraries/{}/wheels/*",
       "category": "backlog",
       "reason": "Wheel uploads of a custom library — not exposed yet."
+    },
+    {
+      "pattern": "approval-requests/subscribe/{}/",
+      "category": "browser-only",
+      "reason": "The browser's SSE stream of the Approvals page; MCP reads approval-requests/ instead."
+    },
+    {
+      "pattern": "graphs/{}/my-view-settings/",
+      "category": "browser-only",
+      "reason": "The caller's own canvas view (zoom, panels) in the flow editor."
+    },
+    {
+      "pattern": "profile/preferences/{}/",
+      "category": "browser-only",
+      "reason": "UI preferences of the web app."
+    },
+    {
+      "pattern": "flow-versions-bin/*",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8: the bin of deleted flow versions. MCP lists, creates and restores versions but never deletes one."
+    },
+    {
+      "pattern": "tool-list/*",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8: python and MCP tools as one searchable, paged list. MCP lists both kinds through their own routes."
+    },
+    {
+      "pattern": "tools/*",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8: export and import of python and MCP tools mixed in one archive. MCP exports and imports them per kind."
+    },
+    {
+      "pattern": "admin/plugin-market-sources/*",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8 plugin store and its market sources; left to the UI for now. Installing from it brings in third-party code."
+    },
+    {
+      "pattern": "admin/plugin-store/install/",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8 plugin store and its market sources; left to the UI for now. Installing from it brings in third-party code."
+    },
+    {
+      "pattern": "plugin-store/*",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8 plugin store and its market sources; left to the UI for now. Installing from it brings in third-party code."
+    },
+    {
+      "pattern": "plugins/{}/organization/*",
+      "category": "backlog",
+      "reason": "EpicStaff 1.8: an organization's own plugin access (request, resume, remove); superadmin grants are covered by admin_grant_plugin."
     }
   ],
   "nodeLists": []

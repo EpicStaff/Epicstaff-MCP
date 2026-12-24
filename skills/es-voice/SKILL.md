@@ -22,7 +22,6 @@ create_voice_config   set_agent_voice            create_voice_channel           
 | Stage | Create / change | Read | Remove |
 |---|---|---|---|
 | Voice config | `create_voice_config`, `update_voice_config` | `list_voice_configs` | `delete_voice_config` |
-| Model registry | `create_voice_model` | `list_voice_configs include_models` | `delete_voice_model` |
 | Agent voice | `set_agent_voice` | `list_voice_agents` | `delete_agent_voice` |
 | Voice channel | `create_voice_channel`, `update_voice_channel` | `list_voice_channels`, `list_twilio_phone_numbers` | `delete_voice_channel` |
 | History | — | `list_voice_chats`, `get_voice_chat` | `delete_voice_chat` |
@@ -31,10 +30,9 @@ create_voice_config   set_agent_voice            create_voice_channel           
    made one with the bundle's name. Otherwise `create_voice_config(provider, name, api_key_env)`:
    - `provider`: `openai` (OpenAI Realtime), `elevenlabs`, or `gemini` (Gemini Live).
    - The provider key comes from an environment variable of the MCP server (`api_key_env`, stored as
-     the org secret `es-mcp:<ENV>`) or an existing secret (`api_key_secret`) — never inline. A config
+     the org secret `es-mcp.<ENV>`) or an existing secret (`api_key_secret`) — never inline. A config
      without a key cannot start a session; add one later with `update_voice_config(api_key_env)`.
-   - `model_name` defaults per provider. An OpenAI model must be in the realtime model registry
-     (`list_voice_configs include_models`); `create_voice_model` registers another one.
+   - `model_name` defaults per provider; another one is any realtime model the provider offers.
    - Provider-only fields: openai `base_url`, `transcription_model_name`, `transcription_api_key_*`;
      openai / gemini `voice_recognition_prompt`; elevenlabs `language`. A field the provider lacks is
      refused.
@@ -43,7 +41,8 @@ create_voice_config   set_agent_voice            create_voice_channel           
      `null` clears an optional field) — every agent using it picks the change up next session.
 2. **Agent voice** — `set_agent_voice(agent, provider, config, voice)`. Creates the settings on first
    use, then PATCHes only what you pass. OpenAI / Gemini voices come from a fixed list
-   (`list_voice_configs include_voices`); an ElevenLabs voice is a free-form voice id. Also:
+   (`list_voice_configs include_voices`); without one the provider's default is used, also after a switch
+   to a provider that lacks the current voice. An ElevenLabs voice is a free-form voice id. Also:
    `wake_word` (default: the agent's name), `stop_prompt` (default "stop"), `language` (ISO-639-1),
    `voice_recognition_prompt` (transcription hint). `provider: null` switches voice off but keeps the
    settings and history. `list_voice_agents` shows who has voice.
@@ -78,13 +77,6 @@ create_voice_config   set_agent_voice            create_voice_channel           
 | `delete_voice_config` | For good; agents using it have their voice switched off (`dry_run: true` lists them first). Skipped only when an agent you cannot see uses it. |
 | `delete_agent_voice` | For good; the agent's chats stop being listed and channels routed to it lose their destination. Prefer `set_agent_voice(provider: null)`. |
 | `delete_voice_channel` | Recycle bin (`restore_from_recycle_bin kind "realtime_channel"`); the Twilio number still points at it. |
-| `delete_voice_model` | For good; custom registry models only. |
-
-## Legacy default slots
-
-`get_settings` shows `voice_llm_config` / `transcription_llm_config`; `update_default_models` sets
-them to a **legacy** realtime / transcription config (`list_voice_configs include_legacy`). These are
-deprecated upstream: voice agents use their own voice config, not these defaults.
 
 ## Never
 

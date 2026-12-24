@@ -40,7 +40,6 @@ export interface PythonCodeTool extends Partial<AuthorshipFields> {
   python_code?: PythonCodeToolCode;
   /** Catalog tool shipped with EpicStaff (visible to every org, not editable). */
   built_in?: boolean;
-  is_favorite?: boolean;
   labels?: number[];
   use_storage?: boolean;
   created_at?: string;
@@ -56,7 +55,6 @@ export interface McpTool {
   init_timeout?: number;
   /** Org Secret with the server auth credential. */
   auth_secret_id?: number | null;
-  is_favorite?: boolean;
   labels?: number[];
 }
 
